@@ -139,8 +139,11 @@ check('Apparence rend la section d\'identite',
 // pas vers la page d'administration ou rien ne la nomme.
 check('l\'entree « nom et icone de l\'onglet » mene a Apparence',
   /key: 'branding'/.test(NAV_SRC) && /\$\{APPEARANCE_HREF\}#\$\{BRANDING_ANCHOR\}/.test(NAV_SRC), true)
+// The appearance path is built from SETTINGS_ROOT once — no bare '/settings/appearance'
+// literal anywhere (the previous spelling of this check predated that refactor and had
+// been failing on main without anyone noticing).
 check('le chemin d\'Apparence s\'ecrit en UN seul endroit',
-  (NAV_SRC.match(/'\/settings\/appearance'/g) ?? []).length, 1)
+  (NAV_SRC.match(/\$\{SETTINGS_ROOT\}\/appearance/g) ?? []).length, 1)
 // « JAMAIS deux copies » : une seule surface monte le composant.
 const MOUNTS = ['app/(app)/settings/appearance/page.tsx', 'app/(app)/admin/users/page.tsx']
   .filter(f => /<BrandingSection \/>/.test(readFileSync(new URL(`../${f}`, import.meta.url), 'utf8')))

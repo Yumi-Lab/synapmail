@@ -300,7 +300,9 @@
       "save": "Enregistrer",
       "saving": "Enregistrement…",
       "saved": "Enregistré",
-      "unsaved": "Modifications non enregistrées"
+      "unsaved": "Modifications non enregistrées",
+      "dialogTitle": "Paramètres",
+      "close": "Fermer"
     },
     "rowActions": {
       "menu": "Actions pour {name}",

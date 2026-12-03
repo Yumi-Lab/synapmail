@@ -6,6 +6,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import { Check, ChevronDown, ClipboardCheck, LayoutGrid, Languages, Menu, Monitor, Moon, PenSquare, Search, Sun, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { isModalLayerOpen } from '@/lib/modalLayer'
 import { UserMenu } from './UserMenu'
 import { MailToolbar, MailToolbarLead } from './MailToolbar'
 import { AccountAvatar, BADGE_OFFSET_PX, useAccountAccent } from './AccountAvatar'
@@ -392,12 +393,20 @@ function OmnibarInner({ onMenu, menuLabel, menuExpanded }: OmnibarProps) {
   // so the field owns its own listener. Works from anywhere, including from another field.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // The omnibar sits BEHIND an open settings dialog. Taking the focus there is how
+      // the settings window used to disappear: the field's typing rewrote the URL to
+      // /mail?q=…, which unregistered the window. Ask the modal layer first.
+      if (isModalLayerOpen()) return
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== 'k') return
       e.preventDefault()
       inputRef.current?.focus()
       inputRef.current?.select()
     }
-    const onFocusRequest = () => { inputRef.current?.focus(); inputRef.current?.select() }
+    const onFocusRequest = () => {
+      if (isModalLayerOpen()) return
+      inputRef.current?.focus()
+      inputRef.current?.select()
+    }
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener(SEARCH_FOCUS_EVENT, onFocusRequest)
     return () => {

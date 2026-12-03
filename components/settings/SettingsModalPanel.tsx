@@ -1,6 +1,6 @@
 'use client'
 
-import { useSearchParams } from 'next/navigation'
+import { notFound, useSearchParams } from 'next/navigation'
 
 import ProfilePage from '@/app/(app)/settings/profile/page'
 import AppearancePage from '@/app/(app)/settings/appearance/page'
@@ -63,7 +63,11 @@ export function SettingsModalPanel({ segment }: { segment: string }) {
     case 'webhooks':
       return <WebhooksPage />
     case 'profile':
-    default:
       return <ProfilePage />
+    default:
+      // An unknown segment never masquerades as "Profile": a wrong address must say
+      // it is wrong (404), not show a tab the URL does not name. Same defect as the
+      // one fixed on the window's path.
+      return notFound()
   }
 }

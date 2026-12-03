@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react'
 import type { Message } from '@/types/email'
+import { isModalLayerOpen } from '@/lib/modalLayer'
 
 interface ShortcutHandlers {
   onCompose: () => void
@@ -37,6 +38,11 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers) {
 
   useEffect(() => {
     const handle = (e: KeyboardEvent) => {
+      // A dialog is open over the mail view: its keys belong to the dialog. Without
+      // this, a keystroke in the Settings window (`/`, `c`, Delete…) acted on the
+      // mailbox behind it — measured 2026-12-03, the settings window closed itself.
+      if (isModalLayerOpen()) return
+
       // Escape always works
       if (e.key === 'Escape') {
         if (composeOpen) { onCloseCompose(); return }

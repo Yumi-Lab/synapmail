@@ -5,6 +5,42 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased] — fork Yumi-Lab — 2026-12-03
+
+### Résumé
+- Avec la fenêtre des réglages ouverte par-dessus la messagerie, le clavier continuait d'agir sur la
+  page derrière : la touche `/` donnait le focus à l'omnibar, la frappe réécrivait l'adresse en
+  `/mail?q=…` et la fenêtre des réglages disparaissait — « ça me désactive le panneau et ça fait
+  comme si j'avais cliqué sur l'omnibar ». La fenêtre garde désormais le clavier, et révéler une clé
+  API ne laisse plus le focus hors d'elle.
+
+### Fixed
+- **Raccourcis globaux actifs sous une fenêtre modale** (`lib/modalLayer.ts`, `hooks/useKeyboardShortcuts.ts`,
+  `components/layout/Omnibar.tsx`, `components/layout/MessageList.tsx`) : la vue du courrier reste MONTÉE
+  derrière les réglages (slot parallèle), donc ses écouteurs `window` répondaient encore — mesuré le
+  03/12/2026 : `/` puis une frappe refermaient la fenêtre ; Cmd+A sélectionnait les lignes de courrier
+  derrière et Suppr les aurait supprimées ; Cmd+K prenait le focus sur l'omnibar. La fenêtre s'enregistre
+  dans une couche modale tant qu'elle est rendue ; les trois écouteurs demandent la couche avant d'agir.
+- **Révéler une clé API laissait le focus hors de la fenêtre** (`app/(app)/settings/api-keys/page.tsx`) :
+  le panneau de révélation se démonte au succès et emportait le bouton qui avait le focus ; le focus tombait
+  sur `<body>`. Il va maintenant sur l'encart qui vient d'apparaître.
+- **Le rail de la fenêtre des réglages tenait sa propre liste de navigation** (`components/settings/SettingsModal.tsx`) :
+  « Tri automatique » et « Webhooks » n'y figuraient pas — les deux pages existaient, atteignables par URL,
+  invisibles dans la fenêtre. Le rail rend `SETTINGS_NAV`, la source unique déjà utilisée par la page pleine
+  et l'omnibar.
+- **Un onglet inconnu affichait Profil** (`components/settings/SettingsModalPanel.tsx`) : `/settings/<inconnu>`
+  rend maintenant `notFound()`, comme une adresse fausse doit le faire.
+- **Textes d'accessibilité en dur en français** (`components/settings/SettingsModal.tsx`, `locales/*.json`) :
+  titre de la boîte, libellé du rail et bouton de fermeture passent par `settings.common.dialogTitle` / `close`.
+- **Contrôle omnibar périmé** (`scripts/check-omnibar-commands.mjs`) : la règle « le chemin d'Apparence s'écrit
+  en un seul endroit » cherchait un littéral disparu et échouait depuis le passage à `SETTINGS_ROOT` ; elle
+  vérifie maintenant l'orthographe réellement utilisée.
+
+### Tests
+- `scripts/check-settings-keys-browser.mjs` — vrai Chrome : `/`, une frappe et Cmd+K avec la fenêtre ouverte ;
+  l'adresse reste dans les réglages, la fenêtre reste ouverte, l'omnibar ne prend pas le focus. Échoue sur
+  le build d'avant le correctif.
+
 ## [Unreleased] — fork Yumi-Lab — 2026-10-10
 
 ### Résumé

@@ -1,40 +1,27 @@
 'use client'
 
+import { useEffect } from 'react'
 import { ThinScroll } from '@/components/layout/ThinScroll'
-import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
-import {
-  User, Palette, BookOpen, Bell, PenSquare, Mail, FileSignature,
-  LayoutTemplate, Users, Filter, Bot, ShieldCheck, KeyRound, Terminal, X,
-} from 'lucide-react'
+import { ShieldCheck, X } from 'lucide-react'
 import { Dialog, DialogPortal, DialogOverlay } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
 import { SettingsModalPanel } from './SettingsModalPanel'
 import { useIsAdmin } from '@/hooks/useIsAdmin'
-import { ADMIN_HREF, SETTINGS_ROOT, SettingsLink } from './SettingsSidebar'
-
-const NAV_ITEMS = [
-  { seg: 'profile',       key: 'profile',       icon: User },
-  { seg: 'appearance',    key: 'appearance',    icon: Palette },
-  { seg: 'reading',       key: 'reading',       icon: BookOpen },
-  { seg: 'notifications', key: 'notifications', icon: Bell },
-  { seg: 'composition',   key: 'composition',   icon: PenSquare },
-  { seg: 'accounts',      key: 'accounts',      icon: Mail },
-  { seg: 'signatures',    key: 'signatures',    icon: FileSignature },
-  { seg: 'templates',     key: 'templates',     icon: LayoutTemplate },
-  { seg: 'contacts',      key: 'contacts',      icon: Users },
-  { seg: 'rules',         key: 'rules',         icon: Filter },
-  { seg: 'ai',            key: 'ai',            icon: Bot },
-  { seg: 'pgp',           key: 'pgp',           icon: KeyRound },
-  { seg: 'api-keys',      key: 'apiKeys',       icon: Terminal },
-] as const
+import { enterModalLayer } from '@/lib/modalLayer'
+// The list comes from the SINGLE source (SettingsSidebar), the one rendered by the
+// full page and the omnibar too. A second table here had already lost "API keys",
+// then "Automatic sorting" and "Webhooks": the window did not show them while the
+// panel knew how to render them.
+import { ADMIN_HREF, SETTINGS_NAV, SETTINGS_ROOT, SettingsLink } from './SettingsSidebar'
 
 export function SettingsModal() {
   const router = useRouter()
   const pathname = usePathname()
   const t = useTranslations('settings.nav')
+  const tc = useTranslations('settings.common')
   const isAdmin = useIsAdmin()
 
   // L'onglet se lit d'un chemin de RÉGLAGES, et de rien d'autre. L'URL peut quitter
@@ -47,6 +34,15 @@ export function SettingsModal() {
   const segment = pathname.slice(SETTINGS_ROOT.length + 1).split('/')[0] || 'profile'
 
   const close = () => router.back()
+
+  // Register the modal layer only while the window is actually RENDERED: the component
+  // stays mounted when the URL leaves Settings (it returns null below), and a layer left
+  // open there would freeze the mail shortcuts for good. The mail view behind keeps its
+  // window listeners alive; they ask this layer before acting (lib/modalLayer.ts).
+  useEffect(() => {
+    if (!inSettings) return
+    return enterModalLayer()
+  }, [inSettings])
 
   const linkClass = (active: boolean) =>
     cn(
@@ -72,32 +68,38 @@ export function SettingsModal() {
             'flex-col sm:flex-row',
           )}
         >
-          <DialogPrimitive.Title className="sr-only">Paramètres</DialogPrimitive.Title>
+          <DialogPrimitive.Title className="sr-only">{tc('dialogTitle')}</DialogPrimitive.Title>
 
           {/* Nav — left rail on desktop, top scroll strip on mobile */}
           <nav
-            aria-label="Paramètres"
+            aria-label={tc('dialogTitle')}
             className={cn(
               'shrink-0 gap-1 border-border bg-card',
               'sm:flex sm:w-52 sm:flex-col sm:border-r sm:p-3',
               'flex overflow-x-auto border-b p-2',
             )}
           >
-            {NAV_ITEMS.map(({ seg, key, icon: Icon }) => (
-              // `replace` : changer d'onglet ne doit pas empiler d'entrée d'historique, sinon la croix
-              // (un seul retour arrière) ramène à l'onglet précédent au lieu de fermer la fenêtre.
-              <SettingsLink key={seg} href={`${SETTINGS_ROOT}/${seg}`} replace className={linkClass(segment === seg)}>
-                <Icon className="h-4 w-4 shrink-0" />
-                <span>{t(key)}</span>
-              </SettingsLink>
-            ))}
+            {SETTINGS_NAV.map(({ href, key, icon: Icon }) => {
+              const tab = href.slice(SETTINGS_ROOT.length + 1)
+              return (
+                // `replace`: switching tabs must not stack history entries, otherwise the X
+                // (a single history.back()) returns to the previous tab instead of closing the window.
+                <SettingsLink key={href} href={href} replace className={linkClass(segment === tab)}>
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{t(key)}</span>
+                </SettingsLink>
+              )
+            })}
             {isAdmin && (
               <>
                 <div className="my-1 hidden border-t border-border sm:block" />
-                <Link href={ADMIN_HREF} onClick={close} className={linkClass(false)}>
+                {/* Administration lives OUTSIDE the settings panel: from the modal, a plain
+                    link (full load) shows the page. A soft link closed the window without
+                    showing anything. */}
+                <a href={ADMIN_HREF} className={linkClass(false)}>
                   <ShieldCheck className="h-4 w-4 shrink-0" />
                   <span>{t('admin')}</span>
-                </Link>
+                </a>
               </>
             )}
           </nav>
@@ -106,7 +108,7 @@ export function SettingsModal() {
               l'application défile déjà avec `ThinScroll`, cette modale faisait exception. */}
           <ThinScroll className="relative min-w-0 flex-1">
             <DialogPrimitive.Close
-              aria-label="Fermer"
+              aria-label={tc('close')}
               className="absolute right-3 top-3 z-10 grid h-8 w-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             >
               <X className="h-4 w-4" />

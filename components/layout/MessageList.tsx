@@ -13,6 +13,7 @@ import {
 } from '@/lib/explorerSelection'
 import { cn } from '@/lib/utils'
 import { formatRowDate } from '@/lib/dates'
+import { isModalLayerOpen } from '@/lib/modalLayer'
 import {
   EMPTY_SEARCH_STREAM, SCOPE_ACCOUNTS, SCOPE_FOLDER, SCOPE_LABEL, SCOPE_PARAM, SEARCH_PARAM, STREAM_PARAM, isWideScope,
   accumulateSearchStream, isSearchQuery, parseNdjsonChunk,
@@ -1108,6 +1109,9 @@ export function MessageList({ folder, selectedOrigin, onSelect, onSelectThread, 
   // Suppr supprime la sélection (confirmation au-delà d'un message).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // A dialog is open over the list: Cmd+A must not select rows behind it, and
+      // Delete must not delete them. Same root as the mail shortcuts (lib/modalLayer.ts).
+      if (isModalLayerOpen()) return
       const el = e.target as HTMLElement | null
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {

@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import useSWR from 'swr'
 import { useTranslations } from 'next-intl'
 import { Plus, Trash2, Terminal, Copy, Check, TriangleAlert, ChevronDown, Activity, BookOpen, KeyRound, Eye, Globe, Share2 } from 'lucide-react'
@@ -515,6 +515,7 @@ export default function ApiKeysPage() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [revealedKey, setRevealedKey] = useState<string | null>(null)
+  const revealedBannerRef = useRef<HTMLDivElement>(null)
   const [copied, setCopied] = useState(false)
   const [expandedKeyId, setExpandedKeyId] = useState<string | null>(null)
   const [revealingKeyId, setRevealingKeyId] = useState<string | null>(null)
@@ -577,6 +578,13 @@ export default function ApiKeysPage() {
     })
   }
 
+  // The reveal panel unmounts the moment the key is shown, taking the focused button
+  // with it: focus fell to <body>, outside the dialog, and the next keystroke acted on
+  // the mailbox behind. Put it on the banner — the key that just appeared.
+  useEffect(() => {
+    if (revealedKey) revealedBannerRef.current?.focus()
+  }, [revealedKey])
+
   return (
     <SettingsPage width="2xl">
       <SettingsHeader
@@ -604,7 +612,7 @@ export default function ApiKeysPage() {
       </SettingsSection>
 
       {revealedKey && (
-        <div className="mb-6 rounded-2xl border border-violet-500/30 bg-violet-500/5 p-5 shadow-sm">
+        <div ref={revealedBannerRef} tabIndex={-1} className="mb-6 rounded-2xl border border-violet-500/30 bg-violet-500/5 p-5 shadow-sm outline-none">
           <div className="flex items-start gap-2 text-sm font-medium text-violet-700 dark:text-violet-300">
             <TriangleAlert className="w-4 h-4 shrink-0 mt-0.5" />
             Traitez cette clé comme un mot de passe : elle donne à qui la détient tout ce
