@@ -1140,6 +1140,7 @@ export async function initDb(): Promise<void> {
     CREATE TABLE IF NOT EXISTS search_index_mailboxes (
       account_id UUID PRIMARY KEY REFERENCES email_accounts(id) ON DELETE CASCADE,
       enabled BOOLEAN NOT NULL DEFAULT false,
+      last_error TEXT,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `)
@@ -1147,6 +1148,9 @@ export async function initDb(): Promise<void> {
   // flips once the first pass has reached the end, `message_count` is what the folder
   // reports (`STATUS MESSAGES`) so the screen can show "12 400 / 146 000". A changed
   // `uid_validity` means the UIDs no longer name the same messages: the folder restarts.
+  // `reconciled_at` is the last time the folder's whole UID list was compared with the
+  // rows (`lib/searchIndexer.ts`); `last_error` on the mailbox row is what the screen
+  // shows when the server could not be reached.
   await query(`
     CREATE TABLE IF NOT EXISTS search_index_folders (
       account_id UUID NOT NULL REFERENCES email_accounts(id) ON DELETE CASCADE,
@@ -1156,6 +1160,7 @@ export async function initDb(): Promise<void> {
       message_count INTEGER NOT NULL DEFAULT 0,
       complete BOOLEAN NOT NULL DEFAULT false,
       synced_at TIMESTAMPTZ,
+      reconciled_at TIMESTAMPTZ,
       PRIMARY KEY (account_id, folder)
     )
   `)

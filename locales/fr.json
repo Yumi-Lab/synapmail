@@ -365,6 +365,7 @@
         "neverSynced": "En attente du premier passage",
         "off": "Désactivé : les recherches interrogent le serveur de mail",
         "unavailable": "Indisponible : l'extension {extension} n'est pas installée sur cette base",
+        "lastError": "Dernier passage en échec : {message}",
         "saveFailed": "Le changement n'a pas été enregistré"
       },
       "shares": {

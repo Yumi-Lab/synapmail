@@ -50,6 +50,7 @@ export function SearchIndexRow({ accountId }: { accountId: string }) {
     parts.push(status.syncedAt
       ? t('syncedAt', { date: format.dateTime(new Date(status.syncedAt), { dateStyle: 'medium', timeStyle: 'short' }) })
       : t('neverSynced'))
+    if (status.error) parts.push(t('lastError', { message: status.error }))
     return parts.join(' · ')
   }
 

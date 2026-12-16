@@ -203,8 +203,11 @@ interface SearchIndexStatus {
   foldersComplete: number
   foldersPending: number
   syncedAt: string | null   // last folder synchronisation, null before the first one
+  error: string | null      // what stopped the last indexing round on this mailbox (the server's words), null when it went through
 }
 ```
+
+**How it fills** (scheduler, every 2 minutes, mailboxes one after the other, ONE IMAP connection each): a first pass fetches envelopes by batches of 500 UIDs per folder and saves its cursor after every batch (a restart resumes, never restarts); once a folder is complete, each round only fetches `UID last+1:*`; every 6 hours a folder's whole UID list and its read/starred flags are compared with the rows (messages moved or deleted by another client disappear, flags are refreshed). A changed `UIDVALIDITY` rebuilds the folder; a folder gone from the server loses its rows. Deletions, moves and flag changes made through this API or the screen update the index immediately. The indexer never asks the server for a body, a part or a header section.
 
 ### `PUT /api/accounts/[id]/search-index` — session only
 Turns the index on or off. **Owner only**, same rule as `GET`.

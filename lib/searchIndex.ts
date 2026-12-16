@@ -33,10 +33,13 @@ export interface SearchIndexStatus {
   foldersComplete: number
   foldersPending: number
   syncedAt: string | null
+  /** What stopped the last round on this mailbox (`lib/searchIndexer.ts`), `null` when it went through. */
+  error: string | null
 }
 
 type StatusRow = {
   enabled: boolean | null
+  last_error: string | null
   indexed: string
   total: string
   folders_complete: string
@@ -48,7 +51,7 @@ export async function getSearchIndexStatus(accountId: string): Promise<SearchInd
   const [available, rows] = await Promise.all([
     trigramAvailable(),
     query<StatusRow>(
-      `SELECT m.enabled,
+      `SELECT m.enabled, m.last_error,
               (SELECT COUNT(*) FROM search_index i WHERE i.account_id = $1) AS indexed,
               COALESCE(SUM(f.message_count), 0) AS total,
               COUNT(f.folder) FILTER (WHERE f.complete) AS folders_complete,
@@ -57,7 +60,7 @@ export async function getSearchIndexStatus(accountId: string): Promise<SearchInd
          FROM (SELECT $1::uuid AS account_id) a
          LEFT JOIN search_index_mailboxes m ON m.account_id = a.account_id
          LEFT JOIN search_index_folders f ON f.account_id = a.account_id
-        GROUP BY m.enabled`,
+        GROUP BY m.enabled, m.last_error`,
       [accountId]
     ),
   ])
@@ -70,6 +73,7 @@ export async function getSearchIndexStatus(accountId: string): Promise<SearchInd
     foldersComplete: Number(r.folders_complete),
     foldersPending: Number(r.folders_pending),
     syncedAt: r.synced_at,
+    error: r.enabled === true ? r.last_error : null,
   }
 }
 
@@ -88,5 +92,53 @@ export async function setSearchIndexEnabled(accountId: string, enabled: boolean)
     if (enabled) return
     await q('DELETE FROM search_index WHERE account_id = $1', [accountId])
     await q('DELETE FROM search_index_folders WHERE account_id = $1', [accountId])
+  })
+}
+
+/*
+ * Writes made BY SynapMail keep the index true at once, without waiting for the
+ * indexer's reconcile: called from the mutation functions of `lib/imap.ts` — the one
+ * point every caller (screen, API, bulk, rules) goes through — right after the server
+ * accepted the change. A mailbox that is not indexed simply has no row to touch; the
+ * `account_id` is optional on `AccountConfig`, and a config without it can only come
+ * from a path that never indexed anything.
+ */
+
+const uidsOf = (uids: readonly string[]): number[] => uids.map(Number)
+
+/** Deleted or moved away: the source row disappears (the destination arrives with the next round). */
+export async function indexForget(accountId: string | undefined, folder: string, uids: readonly string[]): Promise<void> {
+  if (!accountId || !uids.length) return
+  await query('DELETE FROM search_index WHERE account_id = $1 AND folder = $2 AND uid = ANY($3::bigint[])',
+    [accountId, folder, uidsOf(uids)])
+}
+
+export async function indexSetRead(accountId: string | undefined, folder: string, uids: readonly string[], read: boolean): Promise<void> {
+  if (!accountId || !uids.length) return
+  await query('UPDATE search_index SET is_read = $4 WHERE account_id = $1 AND folder = $2 AND uid = ANY($3::bigint[])',
+    [accountId, folder, uidsOf(uids), read])
+}
+
+export async function indexSetStarred(accountId: string | undefined, folder: string, uids: readonly string[], starred: boolean): Promise<void> {
+  if (!accountId || !uids.length) return
+  await query('UPDATE search_index SET is_starred = $4 WHERE account_id = $1 AND folder = $2 AND uid = ANY($3::bigint[])',
+    [accountId, folder, uidsOf(uids), starred])
+}
+
+export async function indexMarkFolderRead(accountId: string | undefined, folder: string): Promise<void> {
+  if (!accountId) return
+  await query('UPDATE search_index SET is_read = true WHERE account_id = $1 AND folder = $2 AND NOT is_read', [accountId, folder])
+}
+
+/**
+ * A folder emptied, deleted or renamed: its rows and its cursor go. A renamed folder is
+ * indexed again under its new name by the next round, which also drops the rows of its
+ * renamed children when `LIST` no longer names them.
+ */
+export async function indexForgetFolder(accountId: string | undefined, folder: string): Promise<void> {
+  if (!accountId) return
+  await transaction(async q => {
+    await q('DELETE FROM search_index WHERE account_id = $1 AND folder = $2', [accountId, folder])
+    await q('DELETE FROM search_index_folders WHERE account_id = $1 AND folder = $2', [accountId, folder])
   })
 }

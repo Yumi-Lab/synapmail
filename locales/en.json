@@ -365,6 +365,7 @@
         "neverSynced": "Waiting for the first pass",
         "off": "Off: searches go to the mail server",
         "unavailable": "Unavailable: the {extension} extension is not installed on this database",
+        "lastError": "Last round failed: {message}",
         "saveFailed": "The change was not saved"
       },
       "shares": {

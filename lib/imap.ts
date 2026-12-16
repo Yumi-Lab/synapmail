@@ -9,6 +9,7 @@ import type { MailListFilter } from './flags'
 import { SEARCH_FIELDS, SEARCH_RESULT_LIMIT, orderFoldersForSearch, splitFolderPasses } from './search'
 import type { FolderRank } from './search'
 import { detectSpecials } from './specialFolders'
+import { indexForget, indexForgetFolder, indexMarkFolderRead, indexSetRead, indexSetStarred } from './searchIndex'
 import type { Message, Folder, AuthResults } from '@/types/email'
 
 /**
@@ -53,6 +54,21 @@ export function detectAttachments(structure: Record<string, unknown> | null | un
   const children = structure.childNodes as Record<string, unknown>[] | undefined
   if (children?.length) return children.some(detectAttachments)
   return false
+}
+
+/**
+ * The file names of the attachments, read from the body STRUCTURE alone — no part is
+ * ever downloaded. Same walk as `detectAttachments`; a part counted there without a
+ * name (bare `attachment` disposition) contributes nothing here.
+ */
+export function attachmentNames(structure: Record<string, unknown> | null | undefined): string[] {
+  if (!structure) return []
+  const children = structure.childNodes as Record<string, unknown>[] | undefined
+  if (children?.length) return children.flatMap(attachmentNames)
+  const params = structure.parameters as Record<string, string> | undefined
+  const dispParams = structure.dispositionParameters as Record<string, string> | undefined
+  const name = dispParams?.filename || params?.name
+  return name && detectAttachments(structure) ? [name] : []
 }
 
 function parseAuthResults(headerLines: ReadonlyArray<{ key: string; line: string }>): AuthResults {
@@ -426,6 +442,7 @@ export async function deleteMessage(
   try {
     await client.mailboxOpen(folder)
     await client.messageDelete(uid, { uid: true })
+    await indexForget(account.id, folder, [uid])
   } finally {
     await client.logout()
   }
@@ -441,6 +458,7 @@ export async function moveMessage(
   try {
     await client.mailboxOpen(folder)
     await client.messageMove(uid, destination, { uid: true })
+    await indexForget(account.id, folder, [uid])
   } finally {
     await client.logout()
   }
@@ -460,6 +478,7 @@ export async function markRead(
     } else {
       await client.messageFlagsRemove(uid, ['\\Seen'], { uid: true })
     }
+    await indexSetRead(account.id, folder, [uid], read)
   } finally {
     await client.logout()
   }
@@ -496,6 +515,7 @@ export async function setFlagBulk(
     if (flag !== null) {
       await client.messageFlagsAdd(uidSet, [FLAG_IMAP_FLAG, ...keywordsForFlag(flag)], { uid: true })
     }
+    await indexSetStarred(account.id, folder, uids, flag !== null)
   } finally {
     await client.logout()
   }
@@ -516,6 +536,7 @@ export async function markReadBulk(
     } else {
       await client.messageFlagsRemove(uidSet, ['\\Seen'], { uid: true })
     }
+    await indexSetRead(account.id, folder, uids, read)
   } finally {
     await client.logout()
   }
@@ -530,6 +551,7 @@ export async function deleteMessagesBulk(
   try {
     await client.mailboxOpen(folder)
     await client.messageDelete(uids.join(','), { uid: true })
+    await indexForget(account.id, folder, uids)
   } finally {
     await client.logout()
   }
@@ -545,6 +567,7 @@ export async function moveMessagesBulk(
   try {
     await client.mailboxOpen(folder)
     await client.messageMove(uids.join(','), destination, { uid: true })
+    await indexForget(account.id, folder, uids)
   } finally {
     await client.logout()
   }
@@ -745,6 +768,7 @@ export async function renameFolder(account: AccountConfig, path: string, newPath
   const client = await createClient(account)
   try {
     await client.mailboxRename(path, newPath)
+    await indexForgetFolder(account.id, path)
   } finally {
     await client.logout()
   }
@@ -754,6 +778,7 @@ export async function deleteFolder(account: AccountConfig, path: string): Promis
   const client = await createClient(account)
   try {
     await client.mailboxDelete(path)
+    await indexForgetFolder(account.id, path)
   } finally {
     await client.logout()
   }
@@ -766,6 +791,7 @@ export async function markFolderRead(account: AccountConfig, path: string): Prom
   try {
     const mailbox = await client.mailboxOpen(path)
     if (mailbox.exists > 0) await client.messageFlagsAdd('1:*', ['\\Seen'])
+    await indexMarkFolderRead(account.id, path)
   } finally {
     await client.logout()
   }
@@ -778,6 +804,7 @@ export async function emptyFolder(account: AccountConfig, path: string): Promise
     const mailbox = await client.mailboxOpen(path)
     if (mailbox.exists === 0) return 0
     await client.messageDelete('1:*')
+    await indexForgetFolder(account.id, path)
     return mailbox.exists
   } finally {
     await client.logout()

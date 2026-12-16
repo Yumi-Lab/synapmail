@@ -365,6 +365,7 @@
         "neverSynced": "等待首次扫描",
         "off": "已关闭：搜索将查询邮件服务器",
         "unavailable": "不可用：此数据库未安装 {extension} 扩展",
+        "lastError": "上次扫描失败：{message}",
         "saveFailed": "更改未保存"
       },
       "shares": {
