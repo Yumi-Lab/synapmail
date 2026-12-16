@@ -1185,7 +1185,6 @@ export async function initDb(): Promise<void> {
       has_attachments BOOLEAN NOT NULL DEFAULT false,
       attachment_names TEXT NOT NULL DEFAULT '',
       in_reply_to TEXT,
-      reference_ids TEXT,
       indexed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       PRIMARY KEY (account_id, folder, uid)
     )
