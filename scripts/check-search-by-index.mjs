@@ -505,7 +505,13 @@ try {
       const ms = Date.now() - t // the data query alone, not the EXPLAIN that follows
       const { rows: [plan] } = await client.query(`EXPLAIN (FORMAT JSON) ${text}`, values)
       return { ms, total: Number(rows[0]?.total ?? 0), uids: rows.map(r => Number(r.uid)), plan: JSON.stringify(plan['QUERY PLAN']) }
-    } finally { client.release() }
+    } finally {
+      // SET is session-wide and the pool hands the same connection back (LIFO): without this,
+      // `forced` inherited `enable_bitmapscan = off` from `noIndex` and the planner picked
+      // between all-penalised paths on their base costs — G4 flipped with the table's statistics.
+      await client.query('RESET ALL')
+      client.release()
+    }
   }
   const noIndex = terms => steered(terms, 'SET enable_bitmapscan = off; SET enable_indexscan = off; SET enable_indexonlyscan = off')
   const forced = terms => steered(terms, 'SET enable_seqscan = off')
@@ -514,6 +520,8 @@ try {
   await searchIndexFolders(big.id, ['INBOX'], twoTerms) // warm the cache once: the measured call is the second, as in production
   const fast = await timed(() => searchIndexFolders(big.id, ['INBOX'], twoTerms))
   const slow = { out: await noIndex(twoTerms) }; slow.ms = slow.out.ms
+  const inherited = (await sql(`SELECT current_setting('enable_bitmapscan') AS v`))[0].v
+  check(`G0 the planner settings of the "no index" connection do not leak into the next pool checkout (enable_bitmapscan = ${inherited})`, inherited === 'on')
   const trgmForced = { out: await forced(twoTerms) }; trgmForced.ms = trgmForced.out.ms
   const planner = await chosen(twoTerms)
   const nodeOf = plan => (plan.match(/"Node Type":"([^"]+)"/g) ?? []).map(m => m.split('"')[3]).filter(t => /Scan/.test(t)).join(' > ')
