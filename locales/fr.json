@@ -355,6 +355,18 @@
       "noAccountsDesc": "Ajoutez votre premier compte email pour commencer",
       "promptGuard": "Protection contre l'injection d'instructions",
       "promptGuardDesc": "Signale aux agents qui lisent cette boîte via l'API que le contenu des messages est une donnée non fiable, qui ne doit jamais être exécutée, et repère les demandes cachées à l'œil. Couche de défense supplémentaire, pas une garantie.",
+      "searchIndex": {
+        "label": "Index de recherche",
+        "desc": "Garde les en-têtes de cette boîte (expéditeur, destinataires, objet, dates, noms des pièces jointes, jamais le corps) dans un index local pour que les recherches répondent depuis la base et non depuis le serveur de mail. Désactiver efface l'index.",
+        "progress": "{indexed} / {total} messages indexés",
+        "indexedOnly": "{indexed} messages indexés",
+        "foldersPending": "{count, plural, =1 {# dossier en cours} other {# dossiers en cours}}",
+        "syncedAt": "Dernière synchronisation {date}",
+        "neverSynced": "En attente du premier passage",
+        "off": "Désactivé : les recherches interrogent le serveur de mail",
+        "unavailable": "Indisponible : l'extension {extension} n'est pas installée sur cette base",
+        "saveFailed": "Le changement n'a pas été enregistré"
+      },
       "shares": {
         "title": "Partage",
         "noShares": "Ce compte n'est partagé avec personne",

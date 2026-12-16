@@ -5,6 +5,7 @@ import { ACTIVE_SHARE_SQL } from '@/lib/accountAccess'
 import { FILING_SOURCES, OCR_STATUSES, OCR_STATUS_PENDING, PATTERN_KINDS } from '@/lib/ged/model'
 import { BULK_STATES, ENGINES, HUMAN_SOURCE, PAUSE_REASONS, TAG_SOURCES } from '@/lib/tagging/engine'
 import { DELIVERY_STATUSES, ERROR_MAX, WEBHOOK_NAME_MAX } from '@/lib/webhooks'
+import { SEARCH_INDEX_ATTACHMENTS_SQL, SEARCH_INDEX_FIELD_SQL, TRIGRAM_EXTENSION } from '@/lib/searchIndexFields'
 import { DEFAULT_QUESTIONS, GED_GROUP, RETIRED_DEFAULT_IDS, defaultQuestionColumns } from '@/lib/tagging/questions'
 
 const pool = new Pool({
@@ -44,6 +45,18 @@ const sqlList = (values: readonly string[]): string =>
 /** Le plafond de dépense d'une boîte, tant que personne ne l'a relevé à l'écran : prudent
  * par défaut, parce qu'un tri complet d'une grosse boîte coûte plus que ça. */
 export const TAGGING_BUDGET_USD_DEFAULT = 1
+
+/**
+ * Whether the extension serving the search index is installed — read live, so an
+ * extension added by hand after boot is seen without a restart. Lives HERE, on this
+ * pool: `initDb()` must never reach the database through another module's pool (a
+ * bench that re-imports `lib/db.ts` against a disposable database would otherwise
+ * check the wrong one).
+ */
+export async function trigramAvailable(): Promise<boolean> {
+  const rows = await query('SELECT 1 FROM pg_extension WHERE extname = $1', [TRIGRAM_EXTENSION])
+  return rows.length > 0
+}
 
 export async function initDb(): Promise<void> {
   await query(`
@@ -1118,6 +1131,76 @@ export async function initDb(): Promise<void> {
       PRIMARY KEY (account_id, folder)
     )
   `)
+
+  // ── Search index: a mailbox's HEADERS, never its bodies, searched in the database ──
+  //
+  // Opted in per mailbox (`search_index_mailboxes.enabled`). See `lib/searchIndex.ts` for
+  // why a dedicated table and not `messages_cache`, and for what is searched.
+  await query(`
+    CREATE TABLE IF NOT EXISTS search_index_mailboxes (
+      account_id UUID PRIMARY KEY REFERENCES email_accounts(id) ON DELETE CASCADE,
+      enabled BOOLEAN NOT NULL DEFAULT false,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `)
+  // Where the indexer stands in each folder: `last_uid` is the resume cursor, `complete`
+  // flips once the first pass has reached the end, `message_count` is what the folder
+  // reports (`STATUS MESSAGES`) so the screen can show "12 400 / 146 000". A changed
+  // `uid_validity` means the UIDs no longer name the same messages: the folder restarts.
+  await query(`
+    CREATE TABLE IF NOT EXISTS search_index_folders (
+      account_id UUID NOT NULL REFERENCES email_accounts(id) ON DELETE CASCADE,
+      folder TEXT NOT NULL,
+      uid_validity BIGINT NOT NULL DEFAULT 0,
+      last_uid BIGINT NOT NULL DEFAULT 0,
+      message_count INTEGER NOT NULL DEFAULT 0,
+      complete BOOLEAN NOT NULL DEFAULT false,
+      synced_at TIMESTAMPTZ,
+      PRIMARY KEY (account_id, folder)
+    )
+  `)
+  // One row per message: envelope, flags, size and attachment NAMES (from the body
+  // structure, never a downloaded part). No column holds any body text.
+  await query(`
+    CREATE TABLE IF NOT EXISTS search_index (
+      account_id UUID NOT NULL REFERENCES email_accounts(id) ON DELETE CASCADE,
+      folder TEXT NOT NULL,
+      uid BIGINT NOT NULL,
+      uid_validity BIGINT NOT NULL DEFAULT 0,
+      message_id TEXT,
+      date TIMESTAMPTZ,
+      from_name TEXT NOT NULL DEFAULT '',
+      from_address TEXT NOT NULL DEFAULT '',
+      to_text TEXT NOT NULL DEFAULT '',
+      cc_text TEXT NOT NULL DEFAULT '',
+      subject TEXT NOT NULL DEFAULT '',
+      is_read BOOLEAN NOT NULL DEFAULT false,
+      is_starred BOOLEAN NOT NULL DEFAULT false,
+      size INTEGER,
+      has_attachments BOOLEAN NOT NULL DEFAULT false,
+      attachment_names TEXT NOT NULL DEFAULT '',
+      in_reply_to TEXT,
+      reference_ids TEXT,
+      indexed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (account_id, folder, uid)
+    )
+  `)
+  await query(`CREATE INDEX IF NOT EXISTS search_index_date_idx ON search_index(account_id, date DESC)`)
+  // The extension is TRUSTED in Postgres 13+, so the database owner may create it; a
+  // refusal (privileges) is logged and leaves the index unavailable — `lib/searchIndex.ts`
+  // reads `pg_extension` live, and the screen says so. The trigram indexes are only
+  // attempted once the extension is there: `gin_trgm_ops` does not exist without it.
+  try {
+    await query(`CREATE EXTENSION IF NOT EXISTS ${TRIGRAM_EXTENSION}`)
+  } catch (err) {
+    console.warn(`[db] search index unavailable: CREATE EXTENSION ${TRIGRAM_EXTENSION} refused: ${String(err)}`)
+  }
+  if (await trigramAvailable()) {
+    const searched = { ...SEARCH_INDEX_FIELD_SQL, attachments: SEARCH_INDEX_ATTACHMENTS_SQL }
+    for (const [field, expression] of Object.entries(searched)) {
+      await query(`CREATE INDEX IF NOT EXISTS search_index_${field}_trgm_idx ON search_index USING GIN (${expression} gin_trgm_ops)`)
+    }
+  }
 
   // Identité de l'instance — UNE seule ligne, forcée par `id BOOLEAN PRIMARY KEY DEFAULT TRUE`
   // contraint à TRUE : une deuxième insertion viole la clé primaire. Tout à NULL = apparence

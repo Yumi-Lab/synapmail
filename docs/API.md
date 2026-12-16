@@ -188,6 +188,33 @@ Partial update — any subset of the `POST` body fields, plus `promptGuard: bool
 ### `DELETE /api/accounts/[id]` 🔑 Bearer (`accounts:delete`)
 `{ success: true }`, or `404` if not owned.
 
+### `GET /api/accounts/[id]/search-index` — session only
+Where the local search index of that mailbox stands. **Owner only**: a delegate reads `404`, and an API key is never accepted here, whatever its scopes.
+
+The index keeps the HEADERS of a mailbox (sender, recipients, subject, date, flags, size, attachment names) in Postgres so that a search answers from the database instead of an unindexed IMAP `SEARCH`. It never holds a body, a part of one, or a preview. Off by default for every mailbox.
+
+**Response** `{ data: SearchIndexStatus }`
+```ts
+interface SearchIndexStatus {
+  enabled: boolean
+  available: boolean        // false when the database lacks the pg_trgm extension: enabling is refused
+  indexed: number           // rows in the index for this mailbox
+  total: number             // messages the folders report, summed; 0 until the first pass has listed them
+  foldersComplete: number
+  foldersPending: number
+  syncedAt: string | null   // last folder synchronisation, null before the first one
+}
+```
+
+### `PUT /api/accounts/[id]/search-index` — session only
+Turns the index on or off. **Owner only**, same rule as `GET`.
+
+**Body** `{ enabled: boolean }` — exactly that key, nothing else.
+
+Enabling records the choice; the scheduler fills the index on its next round. **Disabling erases the index of that mailbox** (every row and every folder cursor) in one transaction: what is no longer wanted is no longer stored.
+
+Returns the same `SearchIndexStatus` as `GET`, after the change. `422` on any body that is not exactly `{ enabled: boolean }` — a missing or non-boolean `enabled`, an unknown key, a non-object or unparsable body — as `{ error, code: 'invalid_body', field, docs }`: `field` names the offending key (`enabled`, the unknown key, or `body`), `docs` is the absolute address of this section, nothing is written. `409 { code: 'search_index_unavailable' }` when `enabled: true` is asked of a database without `pg_trgm` (not an input error: nothing the caller sends can fix it). `404` if the mailbox is not yours.
+
 ### `POST /api/accounts/test` 🔑 Bearer (`accounts:create`)
 Connectivity check, used by the account wizard before saving. Doesn't touch the DB.
 
