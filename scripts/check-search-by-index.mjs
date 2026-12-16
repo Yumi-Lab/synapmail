@@ -24,6 +24,8 @@
  *      last message: it is not rendered twice, `total` matches IMAP.
  *   F. MUTATIONS BY THE API — delete (unit, bulk), move (bulk), read (unit, bulk), star
  *      (unit): the next search has no dead UID and the right flags, with no round between.
+ *   H. MIXED — a folder flipped back to its first pass is searched on the server, unbounded,
+ *      beside the complete ones served by the index; the answer still equals IMAP.
  *   G. SPEED — 200 000 synthetic rows: a two-term search under 300 ms by the index; a
  *      two-character term measured (no trigram, printed); the same query with the planner
  *      forbidden to use any index as the reference.
@@ -380,6 +382,20 @@ try {
   await expect(`F3 unit read (${rd1}), bulk unread (${rd2}, ${rd3}), unit star (${st1}): the next search carries the flags IMAP has`, 'facture', { folder: 'INBOX' }, ['INBOX'])
   await processSearchIndex()
   await expect('F4 after the round, scope=all equals IMAP on every folder (the moved messages included)', 'facture', { scope: 'all' }, allFolders)
+
+  // ── H. a folder still in its first pass, beside complete ones ───────────────────────
+  console.log('H. an incomplete folder keeps the IMAP path, the complete ones stay on the index')
+  await sql(`UPDATE search_index_folders SET complete = false WHERE account_id = $1 AND folder = 'Projects'`, [account.id])
+  mark = imap.log.length; from = imap.connections.length
+  const mixed = await search(cookie, account.id, 'facture', { scope: 'all' })
+  lines = imap.log.slice(mark)
+  const onProjects = searchesOn(lines).filter(l => !/ UID \d+:\*/.test(l))
+  check('H1 the incomplete folder is searched on the server, unbounded (no `UID n:*`), and the index reports three folders',
+    lines.some(l => /SELECT "?Projects"?/.test(l)) && onProjects.length >= 1 && mixed.index?.folders === 3 && searchConnections(imap, from).length === 1,
+    `index=${JSON.stringify(mixed.index)} connections=${searchConnections(imap, from).length} ${lines.filter(l => /SELECT|SEARCH/.test(l)).join('\n       ')}`)
+  const mixedRef = await imapReference(cfg, allFolders, 'facture')
+  check('H2 the mixed answer equals IMAP on every folder', same(shape(mixed), shape({ ...mixedRef, messages: mixedRef.messages.map(m => ({ ...m, accountId: account.id })) })), diff(shape(mixedRef), shape(mixed)))
+  await sql(`UPDATE search_index_folders SET complete = true WHERE account_id = $1 AND folder = 'Projects'`, [account.id])
 
   // ── G. speed on 200 000 rows ────────────────────────────────────────────────────────
   console.log('G. speed: 200 000 synthetic rows')
