@@ -6944,7 +6944,27 @@
                   "items": {
                     "type": "string"
                   },
-                  "description": "The header fields the search covered."
+                  "description": "The header fields the search covered: `from`, `to`, `cc`, `subject`, plus `attachments` when the local search index served at least one folder."
+                },
+                "index": {
+                  "type": "object",
+                  "required": [
+                    "folders",
+                    "syncedAt"
+                  ],
+                  "properties": {
+                    "folders": {
+                      "type": "integer",
+                      "description": "How many of the searched folders the local search index served; 0 = every folder was searched on the mail server."
+                    },
+                    "syncedAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "nullable": true,
+                      "description": "The oldest `synced_at` among the folders the index served; null when it served none."
+                    }
+                  },
+                  "description": "Where the answer came from. Present on every response and every streamed line. When `folders` > 0, `fields` also lists `attachments` (attachment names are matched by the index, never returned)."
                 },
                 "complete": {
                   "type": "boolean",

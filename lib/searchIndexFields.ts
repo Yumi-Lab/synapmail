@@ -3,7 +3,7 @@
  * schema (`lib/db.ts`), the queries (`lib/searchIndex.ts`) and the screen alike,
  * with no database client behind them.
  */
-import type { SearchField } from '@/lib/search'
+import { SEARCH_FIELDS, type SearchField } from '@/lib/search'
 
 /**
  * The SQL expression a search matches for each contract field (`SEARCH_FIELDS`),
@@ -21,6 +21,12 @@ export const SEARCH_INDEX_FIELD_SQL: Record<SearchField, string> = {
   subject: 'subject',
 }
 export const SEARCH_INDEX_ATTACHMENTS_SQL = 'attachment_names'
+
+/** The field the index searches on top of the contract: attachment names, read from the structure. */
+export const SEARCH_INDEX_ATTACHMENTS_FIELD = 'attachments'
+/** What a search answered from the index covered — the `fields` of such a response. */
+export const SEARCH_INDEX_FIELDS = [...SEARCH_FIELDS, SEARCH_INDEX_ATTACHMENTS_FIELD] as const
+export type SearchedField = typeof SEARCH_INDEX_FIELDS[number]
 
 /** The extension that serves substring search; absent = the index cannot be enabled. */
 export const TRIGRAM_EXTENSION = 'pg_trgm'

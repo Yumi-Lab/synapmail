@@ -16,7 +16,8 @@
  *   accepted: imapflow sends non-ASCII search terms that way.
  *
  * Every command line received is appended to `log` (literals inlined), so a bench can
- * assert on WHAT was asked, not only on what came back.
+ * assert on WHAT was asked, not only on what came back; `connections` keeps the same lines
+ * per connection, so a bench can tell which connection asked, and count them.
  *
  * The IMAP quirk the indexer must survive is reproduced on purpose: `UID n:*` with `n`
  * above the highest UID still returns the LAST message (RFC 3501 §6.4.8).
@@ -103,6 +104,7 @@ const str = t => (typeof t === 'string' ? t : t?.str ?? '')
 
 export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-secret', folders = {} } = {}) {
   const log = []
+  const connections = []
   let nextValidity = 1000
   const state = { folders: {} }
   const addFolder = (path, def = {}) => {
@@ -210,6 +212,8 @@ export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-s
 
   const server = createServer(socket => {
     socket.on('error', () => {})
+    const connection = { opened: log.length, lines: [] }
+    connections.push(connection)
     let selected = null
     let buf = Buffer.alloc(0)
     let pendingLine = ''
@@ -217,7 +221,9 @@ export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-s
     socket.write('* OK fake IMAP ready\r\n')
 
     const handle = (line) => {
-      log.push(line.replace(/\u0000([^\u0000]*)\u0000/g, '"$1"'))
+      const logged = line.replace(/\u0000([^\u0000]*)\u0000/g, '"$1"')
+      log.push(logged)
+      connection.lines.push(logged)
       const tokens = tokenize(line)
       const tag = str(tokens[0])
       let cmd = str(tokens[1]).toUpperCase()
@@ -383,7 +389,7 @@ export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-s
     port: server.address().port,
     user, pass,
     folders: state.folders,
-    log,
+    log, connections,
     message, append, addFolder,
     removeFolder: path => { delete state.folders[path] },
     close: () => new Promise(resolve => server.close(() => resolve())),

@@ -21,6 +21,10 @@
  * silently falling back to the IMAP path.
  */
 import { query, transaction, trigramAvailable } from '@/lib/db'
+import { DEFAULT_FLAG_KEY } from '@/lib/flags'
+import { SEARCH_RESULT_LIMIT } from '@/lib/search'
+import { SEARCH_INDEX_ATTACHMENTS_SQL, SEARCH_INDEX_FIELD_SQL } from '@/lib/searchIndexFields'
+import type { EmailAddress, Message } from '@/types/email'
 
 export interface SearchIndexStatus {
   enabled: boolean
@@ -93,6 +97,115 @@ export async function setSearchIndexEnabled(accountId: string, enabled: boolean)
     await q('DELETE FROM search_index WHERE account_id = $1', [accountId])
     await q('DELETE FROM search_index_folders WHERE account_id = $1', [accountId])
   })
+}
+
+/** A folder a search may answer from the index, and where the indexer last stood in it. */
+export type IndexedFolder = {
+  /** The last UID the index holds; anything above it is only on the server until the next round. */
+  lastUid: number
+  syncedAt: string | null
+}
+
+/**
+ * The COMPLETE folders of an enabled mailbox, by name — empty for a mailbox without an
+ * index, so a caller can hand the map to the search unconditionally. A folder still in
+ * its first pass is not here: it keeps the IMAP path until it is complete.
+ */
+export async function indexedFolders(accountId: string | undefined): Promise<Map<string, IndexedFolder>> {
+  if (!accountId) return new Map()
+  const rows = await query<{ folder: string; last_uid: string; synced_at: Date | null }>(
+    `SELECT f.folder, f.last_uid, f.synced_at
+       FROM search_index_folders f JOIN search_index_mailboxes m ON m.account_id = f.account_id
+      WHERE f.account_id = $1 AND m.enabled AND f.complete`,
+    [accountId]
+  )
+  return new Map(rows.map(r => [r.folder, { lastUid: Number(r.last_uid), syncedAt: r.synced_at ? new Date(r.synced_at).toISOString() : null }]))
+}
+
+/** Every expression a search matches: the four contract fields, plus the attachment names. */
+const SEARCHED_SQL = [...Object.values(SEARCH_INDEX_FIELD_SQL), SEARCH_INDEX_ATTACHMENTS_SQL]
+
+/** A term as an `ILIKE` pattern: substring, case-insensitive — what IMAP `SEARCH` does. */
+const likePattern = (term: string): string => `%${term.replace(/[\\%_]/g, ch => `\\${ch}`)}%`
+
+/**
+ * The recipients back from the header text the indexer stored (`Name <address>, address`).
+ * ponytail: a display name holding a comma loses what precedes it — the text is kept in
+ * the shape IMAP `SEARCH TO` sees, so that a search matches the same way on both paths.
+ */
+function parseAddressText(text: string): EmailAddress[] {
+  return Array.from(text.matchAll(/([^,<]*?)\s*<([^>]*)>|([^\s,<>]+@[^\s,<>]+)/g),
+    m => (m[2] !== undefined ? { name: m[1].trim(), address: m[2] } : { name: '', address: m[3] }))
+}
+
+type HitRow = {
+  folder: string
+  uid: string
+  message_id: string | null
+  date: Date | null
+  from_name: string
+  from_address: string
+  to_text: string
+  subject: string
+  is_read: boolean
+  is_starred: boolean
+  has_attachments: boolean
+  total: string
+}
+
+/** The same shape the IMAP path returns for a hit (`searchOpenFolder` in `lib/imap.ts`). */
+function messageOf(r: HitRow): Message {
+  return {
+    uid: String(r.uid),
+    messageId: r.message_id ?? '',
+    from: { name: r.from_name, address: r.from_address },
+    to: parseAddressText(r.to_text),
+    subject: r.subject || '(no subject)',
+    date: r.date ? new Date(r.date).toISOString() : '',
+    preview: '',
+    isRead: r.is_read,
+    isStarred: r.is_starred,
+    isFlagged: r.is_starred,
+    // ponytail: the colour keywords are not indexed, so a flagged hit shows the default colour.
+    flag: r.is_starred ? DEFAULT_FLAG_KEY : null,
+    hasAttachments: r.has_attachments,
+    folder: r.folder,
+    accountId: '',
+  }
+}
+
+/**
+ * Searches `folders` IN THE DATABASE, one query for all of them: every term must match
+ * (AND), in any of the searched expressions (OR) — the semantics of the IMAP path. Per
+ * folder, the newest `SEARCH_RESULT_LIMIT` hits and the real count of matches. Every
+ * requested folder is in the answer, with an empty outcome when nothing matched.
+ *
+ * Served by the trigram indexes for terms of three characters and more; a shorter term
+ * has no trigram and scans the mailbox's rows — measured and written in `docs/SEARCH.md`.
+ */
+export async function searchIndexFolders(
+  accountId: string,
+  folders: readonly string[],
+  terms: readonly string[],
+): Promise<Map<string, { messages: Message[]; total: number }>> {
+  const outcomes = new Map(folders.map(f => [f, { messages: [] as Message[], total: 0 }]))
+  if (!folders.length || !terms.length) return outcomes
+  const where = terms.map((_, i) => `(${SEARCHED_SQL.map(expr => `${expr} ILIKE $${i + 4}`).join(' OR ')})`).join(' AND ')
+  const rows = await query<HitRow>(
+    `SELECT folder, uid, message_id, date, from_name, from_address, to_text, subject, is_read, is_starred, has_attachments, total
+       FROM (SELECT *, COUNT(*) OVER (PARTITION BY folder) AS total,
+                    ROW_NUMBER() OVER (PARTITION BY folder ORDER BY date DESC NULLS LAST, uid DESC) AS rn
+               FROM search_index
+              WHERE account_id = $1 AND folder = ANY($2::text[]) AND ${where}) h
+      WHERE rn <= $3`,
+    [accountId, folders, SEARCH_RESULT_LIMIT, ...terms.map(likePattern)]
+  )
+  for (const r of rows) {
+    const outcome = outcomes.get(r.folder)!
+    outcome.messages.push(messageOf(r))
+    outcome.total = Number(r.total)
+  }
+  return outcomes
 }
 
 /*
