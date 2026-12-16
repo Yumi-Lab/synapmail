@@ -869,8 +869,22 @@ export type SearchOutcome = { messages: Message[]; total: number }
 export type SearchIndexPlan = { folders: ReadonlyMap<string, IndexedFolder>; fresh: readonly string[] }
 const NO_INDEX: SearchIndexPlan = { folders: new Map(), fresh: [] }
 
-/** What the answer says of the index: how many folders it served, and its oldest `synced_at` among them. */
-export type SearchIndexCoverage = { folders: number; syncedAt: string | null }
+/**
+ * A folder the server refused during a search. For an indexed folder, the answer holds
+ * it up to `syncedAt` and the messages above the index's cursor were NOT checked; for a
+ * folder without an index (`syncedAt` null), nothing of it was searched. Never silent:
+ * a caller reading "no match" must know which folders that verdict does not cover.
+ */
+export type UnverifiedFolder = { folder: string; syncedAt: string | null }
+const unverifiedFolder = (folder: string, plan: SearchIndexPlan): UnverifiedFolder =>
+  ({ folder, syncedAt: plan.folders.get(folder)?.syncedAt ?? null })
+
+/**
+ * What the answer says of the index: how many folders it served, its oldest `synced_at`
+ * among them, and the folders the server refused (`unverified`, empty when every folder
+ * was checked).
+ */
+export type SearchIndexCoverage = { folders: number; syncedAt: string | null; unverified: UnverifiedFolder[] }
 
 /**
  * The folders of `list` the plan serves from the index, the ones still checked on the
@@ -888,7 +902,7 @@ function planFor(folders: readonly string[], plan: SearchIndexPlan) {
     indexed,
     onServer,
     connections: Math.min(SEARCH_CONNECTIONS, Math.max(unindexed, onServer.length ? 1 : 0)),
-    coverage: { folders: indexed.length, syncedAt } as SearchIndexCoverage,
+    coverage: { folders: indexed.length, syncedAt, unverified: [] } as SearchIndexCoverage,
   }
 }
 
@@ -1000,9 +1014,10 @@ export async function* searchMessagesByFolder(
   const ready: SearchChunk[] = []
   let wake: (() => void) | null = null
   let searched = 0
-  const deliver = (folder: string, outcome: SearchOutcome) => {
+  // A chunk's `index.unverified` speaks for ITS folder only: the whole-call list is the union.
+  const deliver = (folder: string, outcome: SearchOutcome, unverified: UnverifiedFolder[] = []) => {
     searched += 1
-    ready.push({ ...outcome, folder, searched, folders: folders.length, fields: fieldsOf(plan.folders.has(folder)), index: coverage })
+    ready.push({ ...outcome, folder, searched, folders: folders.length, fields: fieldsOf(plan.folders.has(folder)), index: { ...coverage, unverified } })
     wake?.()
     wake = null
   }
@@ -1028,12 +1043,13 @@ export async function* searchMessagesByFolder(
           deliver(folder, cursor ? mergeOutcomes(fromIndex.get(folder)!, outcome) : outcome)
         } catch {
           // Un dossier illisible ne fait pas échouer la recherche entière ; il
-          // compte quand même comme couvert, sinon la progression n'arrive jamais à
-          // son terme. Une connexion coupée par l'abandon passe ici aussi : la
-          // boucle s'arrête au tour suivant, sur le test de `signal`.
+          // compte dans la progression, sinon elle n'arrive jamais à son terme, mais
+          // la réponse le NOMME dans `index.unverified`. Une connexion coupée par
+          // l'abandon passe ici aussi : la boucle s'arrête au tour suivant, sur le
+          // test de `signal`.
           // A fresh indexed folder whose tail the server refuses still has its index
           // answer — only the tail is lost, not the folder.
-          deliver(folder, fromIndex.get(folder) ?? { messages: [], total: 0 })
+          deliver(folder, fromIndex.get(folder) ?? { messages: [], total: 0 }, [unverifiedFolder(folder, plan)])
         }
       }
     } finally {
@@ -1080,32 +1096,36 @@ export async function searchMessagesIn(
   if (terms.length === 0) return { messages: [], total: 0, fields, index: coverage }
   const fromIndex = await searchIndexFolders(account.id ?? '', indexed, terms)
   const queue = [...onServer]
-  const worker = async (): Promise<SearchOutcome> => {
+  const worker = async (): Promise<SearchOutcome & { unverified: UnverifiedFolder[] }> => {
     const client = await createClient(account)
     try {
       const found: Message[] = []
       let total = 0
+      const unverified: UnverifiedFolder[] = []
       for (let folder = queue.shift(); folder !== undefined; folder = queue.shift()) {
         try {
           const outcome = await searchOpenFolder(client, folder, terms, plan.folders.get(folder)?.lastUid)
           found.push(...outcome.messages)
           total += outcome.total
         } catch (err) {
-          if (folders.length === 1) throw err
+          // The only folder asked for, and nothing from the index to answer with: fail.
+          // Otherwise the folder is skipped and NAMED in `index.unverified`.
+          if (folders.length === 1 && !fromIndex.has(folder)) throw err
+          unverified.push(unverifiedFolder(folder, plan))
         }
       }
-      return { messages: found, total }
+      return { messages: found, total, unverified }
     } finally {
       await client.logout()
     }
   }
-  const workers = Array.from({ length: connections }, worker)
-  const outcomes = [...Array.from(fromIndex.values()), ...await Promise.all(workers)]
+  const workers = await Promise.all(Array.from({ length: connections }, worker))
+  const outcomes = [...Array.from(fromIndex.values()), ...workers]
   return {
     messages: outcomes.flatMap(o => o.messages),
     total: outcomes.reduce((sum, o) => sum + o.total, 0),
     fields,
-    index: coverage,
+    index: { ...coverage, unverified: workers.flatMap(w => w.unverified) },
   }
 }
 

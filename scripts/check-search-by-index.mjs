@@ -413,9 +413,52 @@ try {
       imap.log.slice(mark).some(l => /SELECT "?INBOX"?/.test(l)) && inboxRef.total > 0 && !!inboxChunk
         && same(inboxChunk.messages.map(m => `${m.folder}/${m.uid}`), refKeys) && inboxChunk.total === inboxRef.total,
       `chunk ${inboxChunk ? `${inboxChunk.messages.length}/${inboxChunk.total}` : 'missing'} vs reference ${refKeys.length}/${inboxRef.total}`)
+    // Never silent: the answer NAMES the folder whose tail was not checked, with the index's date.
+    const [{ synced_at: inboxSyncedAt }] = await sql(`SELECT synced_at FROM search_index_folders WHERE account_id = $1 AND folder = 'INBOX'`, [account.id])
+    const inboxUnverified = [{ folder: 'INBOX', syncedAt: new Date(inboxSyncedAt).toISOString() }]
+    check('I2 the INBOX chunk names INBOX in `index.unverified` with its last synchronisation; the other chunks name nothing',
+      !!inboxChunk && same(inboxChunk.index.unverified, inboxUnverified)
+        && degraded.chunks.filter(c => c.folder !== 'INBOX').every(c => same(c.index.unverified, [])),
+      JSON.stringify(degraded.chunks.map(c => [c.folder, c.index?.unverified])))
+    const single = await search(cookie, account.id, 'facture', { scope: 'all' })
+    check('I3 the single-shot answer carries the same entry', same(single.index.unverified, inboxUnverified), JSON.stringify(single.index))
+    const sweep = await search(cookie, account.id, 'facture', { scope: 'accounts' })
+    check('I4 scope=accounts names it with the mailbox it belongs to', same(sweep.index.unverified, [{ accountId: account.id, ...inboxUnverified[0] }]), JSON.stringify(sweep.index))
+    // scope=folder on the refused folder: the index answer, and the entry — not a 500.
+    const params = new URLSearchParams({ q: 'facture', account: account.id, scope: 'folder', folder: 'INBOX' })
+    const one = await call(`/api/messages/search?${params}`, { cookie })
+    check(`I5 scope=folder on the refused INBOX answers 200 with the index's ${inboxRef.total} hits and names INBOX`,
+      one.status === 200 && same(one.json.messages.map(m => `${m.folder}/${m.uid}`), refKeys) && one.json.total === inboxRef.total
+        && same(one.json.index.unverified, inboxUnverified),
+      `${one.status} ${JSON.stringify(one.json?.index)} ${one.json?.messages?.length}/${one.json?.total}`)
   } finally {
     delete imap.folders['\u0000unselectable']
     imap.folders.INBOX = inboxState
+  }
+  // A folder WITHOUT an index that the server refuses is not "covered" either: same entry, no date.
+  console.log('J. a folder without an index that the server refuses is named, with no date')
+  await sql(`UPDATE search_index_folders SET complete = false WHERE account_id = $1 AND folder = 'Projects'`, [account.id])
+  const projectsState = imap.folders.Projects
+  delete imap.folders.Projects
+  imap.folders['\u0000unselectable'] = projectsState
+  try {
+    const degraded = await search(cookie, account.id, 'facture', { scope: 'all', stream: true })
+    const projectsChunk = degraded.chunks.find(c => c.folder === 'Projects')
+    check('J1 the Projects chunk is empty and names Projects with `syncedAt: null`',
+      !!projectsChunk && projectsChunk.messages.length === 0 && projectsChunk.total === 0
+        && same(projectsChunk.index.unverified, [{ folder: 'Projects', syncedAt: null }]),
+      JSON.stringify(projectsChunk && [projectsChunk.total, projectsChunk.index]))
+    const single = await search(cookie, account.id, 'facture', { scope: 'all' })
+    check('J2 the single-shot answer names it too, and the index still serves the three complete folders',
+      same(single.index.unverified, [{ folder: 'Projects', syncedAt: null }]) && single.index.folders === 3, JSON.stringify(single.index))
+    const params = new URLSearchParams({ q: 'facture', account: account.id, scope: 'folder', folder: 'Projects' })
+    const one = await call(`/api/messages/search?${params}`, { cookie })
+    check('J3 scope=folder on a refused folder with nothing from the index still fails (500), as before',
+      one.status === 500 && /error/.test(one.text), `${one.status} ${one.text.slice(0, 120)}`)
+  } finally {
+    delete imap.folders['\u0000unselectable']
+    imap.folders.Projects = projectsState
+    await sql(`UPDATE search_index_folders SET complete = true WHERE account_id = $1 AND folder = 'Projects'`, [account.id])
   }
 
   // ── G. speed on 200 000 rows ────────────────────────────────────────────────────────

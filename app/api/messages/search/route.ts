@@ -5,7 +5,7 @@ import { getAccessibleAccount, listAccessibleAccounts } from '@/lib/accountAcces
 import type { DbEmailAccount } from '@/lib/accounts'
 import type { Message } from '@/types/email'
 import { listFolderPasses, searchMessagesByFolder, searchMessagesIn } from '@/lib/imap'
-import type { SearchIndexCoverage, SearchIndexPlan } from '@/lib/imap'
+import type { SearchIndexCoverage, SearchIndexPlan, UnverifiedFolder } from '@/lib/imap'
 import { indexedFolders } from '@/lib/searchIndex'
 import { SEARCH_INDEX_FIELDS } from '@/lib/searchIndexFields'
 import type { SearchedField } from '@/lib/searchIndexFields'
@@ -60,12 +60,17 @@ async function indexPlan(accountId: string, fresh: readonly string[]): Promise<S
   return { folders: await indexedFolders(accountId), fresh }
 }
 
-/** The index coverage of a sweep: folders served, summed over the mailboxes; the oldest `synced_at` among them. */
-function sweepCoverage(perAccount: ReadonlyMap<string, SearchIndexCoverage>): SearchIndexCoverage {
-  const all = Array.from(perAccount.values())
+/**
+ * The index coverage of a sweep: folders served, summed over the mailboxes; the oldest
+ * `synced_at` among them; every folder a server refused, each with its mailbox (folder
+ * names repeat across mailboxes — `INBOX` — so the entry says whose it is).
+ */
+function sweepCoverage(state: SweepState): SearchIndexCoverage {
+  const all = Array.from(state.index.values())
   return {
     folders: all.reduce((sum, c) => sum + c.folders, 0),
     syncedAt: all.map(c => c.syncedAt).filter((d): d is string => !!d).sort()[0] ?? null,
+    unverified: state.unverified,
   }
 }
 
@@ -87,10 +92,12 @@ type SweepState = {
   guarded: boolean
   /** What the index served for each swept mailbox — the single-shot response sums it. */
   index: Map<string, SearchIndexCoverage>
+  /** The folders a server refused, over every swept mailbox — each chunk names only its own. */
+  unverified: (UnverifiedFolder & { accountId: string })[]
 }
 
 const newSweepState = (): SweepState =>
-  ({ searched: 0, folders: 0, sweptIds: new Set(), unreachable: [], guarded: false, index: new Map() })
+  ({ searched: 0, folders: 0, sweptIds: new Set(), unreachable: [], guarded: false, index: new Map(), unverified: [] })
 
 /**
  * Un morceau de balayage : les messages d'UN dossier, et la boîte d'où ils viennent.
@@ -148,6 +155,7 @@ async function* sweepAccounts(
       state.searched += 1
       state.sweptIds.add(row.id)
       state.index.set(row.id, chunk.index)
+      for (const u of chunk.index.unverified) state.unverified.push({ accountId: row.id, ...u })
       // La garde d'invite s'applique PAR BOÎTE : `prompt_guard` diffère d'une boîte
       // à l'autre, donc chaque morceau porte celle de la sienne, et la réponse d'un
       // seul tenant la porte dès qu'UNE boîte la demande.
@@ -321,7 +329,7 @@ async function getHandler(req: Request) {
       const coverage = sweepCompleteness(
         sweepProgress(state, accounts.length, sweep.signal.aborted && !req.signal.aborted)
       )
-      const index = sweepCoverage(state.index)
+      const index = sweepCoverage(state)
       return NextResponse.json(guardApiPayload({
         messages: accumulated.messages,
         total: accumulated.total,

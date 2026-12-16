@@ -143,9 +143,10 @@ d'un déplacement arrive avec le tour incrémental suivant.
 DANS LA BASE, avant qu'une connexion ne s'ouvre — mêmes termes, même ET entre termes, même OU entre
 champs, même tri par date décroissante, même plafond, même `total` réel, même enveloppe de réponse.
 Les dossiers encore en premier passage, et toute boîte non indexée, gardent le chemin IMAP, inchangé.
-La réponse (chaque ligne du flux) porte le champ additif `index: { folders, syncedAt }` : combien des
-dossiers cherchés la base a servis (`0` = IMAP pur, comme avant) et la plus ancienne synchronisation
-parmi eux.
+La réponse (chaque ligne du flux) porte le champ additif `index: { folders, syncedAt, unverified }` :
+combien des dossiers cherchés la base a servis (`0` = IMAP pur, comme avant), la plus ancienne
+synchronisation parmi eux, et les dossiers que le serveur a REFUSÉS pendant la recherche (voir
+« Fraîcheur » ci-dessous ; vide quand tout a été vérifié).
 
 **Fraîcheur** : la boîte de réception, le dossier des envoyés (usage spécial `\Sent`) et, en
 `scope=folder`, le dossier demandé reçoivent EN PLUS une vérification IMAP de leur seule queue
@@ -153,7 +154,14 @@ parmi eux.
 qu'un mail arrivé ou envoyé depuis le dernier tour ne manque pas. Une boîte entièrement indexée coûte
 donc une connexion (zéro quand aucun dossier « frais » n'est cherché), contre une par dossier avant.
 **Les autres dossiers indexés ont au plus un tour de retard (2 min)**. Si le serveur refuse la queue
-d'un dossier frais, la réponse de la base pour ce dossier est conservée : seule la queue manque.
+d'un dossier frais, la réponse de la base pour ce dossier est conservée — seule la queue manque — et
+la réponse le DIT : `index.unverified` porte `{ folder, syncedAt }`, la date étant celle jusqu'à
+laquelle l'index couvre le dossier. Un dossier SANS index que le serveur refuse y figure aussi, avec
+`syncedAt: null` : rien de lui n'a été cherché. Jamais de repli silencieux : un bot qui lit « aucun
+résultat » sait quels dossiers ce verdict ne couvre pas. Dans le flux, chaque ligne ne nomme que SON
+dossier ; d'un seul tenant, la liste est l'union ; en portée « toutes les boîtes », chaque entrée porte
+en plus `accountId`. En portée « ce dossier », un dossier indexé refusé rend sa réponse de la base
+(200) avec l'entrée, au lieu d'une erreur ; sans index, l'erreur reste (rien à rendre).
 
 **Vitesse, et le plafond assumé** (`scripts/check-search-by-index.mjs`, 200 000 lignes synthétiques,
 PostgreSQL 16 local, la même requête SANS index — index interdits au planificateur — comme référence
@@ -171,7 +179,7 @@ staging avant toute conclusion.
 
 Elle ne cherche jamais dans le corps (voir plus haut), ni dans le CONTENU des pièces jointes — leurs
 NOMS, oui, mais seulement pour une boîte indexée (`fields` le dit) ; un dossier que le serveur refuse
-d'ouvrir est sauté sans faire échouer la recherche (sa réponse de la base, s'il en a une, est gardée),
-et une boîte injoignable l'est aussi. Le plafond de 200 résultats vaut **par dossier interrogé** : en portée large, la liste en
+d'ouvrir est sauté sans faire échouer la recherche (sa réponse de la base, s'il en a une, est gardée)
+et NOMMÉ dans `index.unverified`, et une boîte injoignable l'est aussi (`unreachable`). Le plafond de 200 résultats vaut **par dossier interrogé** : en portée large, la liste en
 garde les 200 plus récents tous dossiers confondus, et `total` compte toutes les correspondances. Les mesures de cette page ont été
 prises sur **IONOS** : un autre serveur peut répondre autrement, et rien ici ne permet de l'extrapoler.

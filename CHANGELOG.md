@@ -44,8 +44,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `app/api/messages/search/`) pour tout dossier complet d'une boîte indexée, dans les trois portées et
   en flux : mêmes termes, même ET entre termes, même OU entre champs, même tri, même plafond, même
   `total`, même enveloppe de réponse ; les dossiers encore en premier passage et les boîtes sans index
-  gardent le chemin IMAP, inchangé. Champ additif `index: { folders, syncedAt }` dans chaque réponse et
-  chaque ligne de flux (`docs/API.md`, `docs/openapi.json`). Les noms des pièces jointes s'ajoutent aux
+  gardent le chemin IMAP, inchangé. Champ additif `index: { folders, syncedAt, unverified }` dans chaque
+  réponse et chaque ligne de flux (`docs/API.md`, `docs/openapi.json`) ; `unverified` nomme les dossiers
+  que le serveur a refusés pendant la recherche — un dossier indexé dont la queue n'a pas été vérifiée
+  (avec la date de sa dernière synchronisation) ou un dossier sans index dont rien n'a été cherché
+  (`syncedAt: null`) — pour qu'un « aucun résultat » ne soit jamais pris pour une couverture complète ;
+  vide quand tout a été vérifié. Les noms des pièces jointes s'ajoutent aux
   champs cherchés quand la base répond, et `fields` le dit. **Fraîcheur** : la réception, les envoyés
   et, en portée « ce dossier », le dossier demandé reçoivent en plus une vérification IMAP de leur seule
   queue au-dessus du curseur, sur une seule connexion ; les autres dossiers ont au plus un tour de
