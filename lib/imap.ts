@@ -1031,7 +1031,9 @@ export async function* searchMessagesByFolder(
           // compte quand même comme couvert, sinon la progression n'arrive jamais à
           // son terme. Une connexion coupée par l'abandon passe ici aussi : la
           // boucle s'arrête au tour suivant, sur le test de `signal`.
-          deliver(folder, { messages: [], total: 0 })
+          // A fresh indexed folder whose tail the server refuses still has its index
+          // answer — only the tail is lost, not the folder.
+          deliver(folder, fromIndex.get(folder) ?? { messages: [], total: 0 })
         }
       }
     } finally {

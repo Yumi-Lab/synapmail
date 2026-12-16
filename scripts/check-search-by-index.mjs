@@ -397,6 +397,27 @@ try {
   check('H2 the mixed answer equals IMAP on every folder', same(shape(mixed), shape({ ...mixedRef, messages: mixedRef.messages.map(m => ({ ...m, accountId: account.id })) })), diff(shape(mixedRef), shape(mixed)))
   await sql(`UPDATE search_index_folders SET complete = true WHERE account_id = $1 AND folder = 'Projects'`, [account.id])
 
+  // ── I. the server refuses the tail of a fresh folder ────────────────────────────────
+  console.log('I. a fresh folder whose tail the server refuses keeps its index answer')
+  const inboxRef = await imapReference(cfg, ['INBOX'], 'facture')
+  // Re-keyed, not removed: LIST still names INBOX (it reads `path`), SELECT INBOX answers NO.
+  const inboxState = imap.folders.INBOX
+  delete imap.folders.INBOX
+  imap.folders['\u0000unselectable'] = inboxState
+  try {
+    mark = imap.log.length
+    const degraded = await search(cookie, account.id, 'facture', { scope: 'all', stream: true })
+    const inboxChunk = degraded.chunks.find(c => c.folder === 'INBOX')
+    const refKeys = inboxRef.messages.map(m => `INBOX/${m.uid}`)
+    check(`I1 SELECT INBOX refused by the server: the INBOX chunk still carries the index's ${inboxRef.total} hits (tail lost, folder kept)`,
+      imap.log.slice(mark).some(l => /SELECT "?INBOX"?/.test(l)) && inboxRef.total > 0 && !!inboxChunk
+        && same(inboxChunk.messages.map(m => `${m.folder}/${m.uid}`), refKeys) && inboxChunk.total === inboxRef.total,
+      `chunk ${inboxChunk ? `${inboxChunk.messages.length}/${inboxChunk.total}` : 'missing'} vs reference ${refKeys.length}/${inboxRef.total}`)
+  } finally {
+    delete imap.folders['\u0000unselectable']
+    imap.folders.INBOX = inboxState
+  }
+
   // ── G. speed on 200 000 rows ────────────────────────────────────────────────────────
   console.log('G. speed: 200 000 synthetic rows')
   const BIG = 200_000
