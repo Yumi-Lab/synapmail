@@ -1,5 +1,13 @@
 # Chercher dans le corps des mails — note de décision
 
+> **Décision prise le 16/12/2026.** Nicolas a tranché la voie 2 du §3 **sans le corps** : « on peut
+> indexer tout sauf le corps du mail ». Ce qui existe depuis : un index local des EN-TÊTES (expéditeur,
+> destinataires, copie, objet, dates, drapeaux, noms des pièces jointes), activable boîte par boîte dans
+> Réglages → Comptes, effacé quand on le désactive, jamais le corps ni un extrait du corps. Il est décrit
+> dans [SEARCH.md](SEARCH.md), section « L'index local des en-têtes ». La propriété « aucun mail stocké sur
+> le serveur » est conservée : ce qui est stocké est ce que la liste des messages affiche déjà. Le reste de
+> cette note garde ses chiffres de septembre, pour le jour où la question du CORPS se reposerait.
+
 Nicolas, 20/09/2026 : « recherche dans le corps des mails, à rajouter, voir comment ça pourrait être
 rapide, j'ai peur de cette fonctionnalité ».
 

@@ -1,13 +1,16 @@
 # Comment fonctionne la recherche
 
 Ce que le champ de recherche cherche, comment il découpe une requête, où il regarde, et ce qu'il ne
-peut pas faire. Le contrat vit dans `lib/search.ts` — les valeurs citées ici en sont extraites, elles
+peut pas faire. Le contrat vit dans `lib/search.ts`, l'index local dans `lib/searchIndex.ts` /
+`lib/searchIndexer.ts` / `lib/searchIndexFields.ts` — les valeurs citées ici en sont extraites, elles
 ne sont jamais recopiées ailleurs dans le code.
 
 ## Les champs cherchés
 
 Un terme est cherché dans **l'expéditeur, les destinataires, la copie et l'objet**
-(`SEARCH_FIELDS = ['from', 'to', 'cc', 'subject']`), côté serveur, par un `SEARCH` IMAP.
+(`SEARCH_FIELDS = ['from', 'to', 'cc', 'subject']`), côté serveur, par un `SEARCH` IMAP — ou, pour
+une boîte dont l'[index local](#lindex-local-des-en-têtes) est activé, dans la base, avec en plus les
+**noms des pièces jointes** (`SEARCH_INDEX_FIELDS`, que la réponse déclare dans `fields`).
 
 **Le corps des messages n'est PAS cherché.** Ce n'est pas un choix d'ergonomie, c'est une mesure : sur
 IONOS, les critères `BODY` et `TEXT` sont REFUSÉS par le serveur, qui répond
@@ -17,8 +20,9 @@ aucun résultat.
 
 Avant de rétablir la recherche dans le corps sur un autre serveur, il faut la MESURER sur ce serveur :
 `scripts/check-search-capability.mjs` lit ce que le serveur annonce, et
-`scripts/probe-search-body.mjs` lui pose directement la question. Ce que coûterait un index local, et
-le choix de fond qu'il engage, sont chiffrés dans [RECHERCHE-CORPS.md](RECHERCHE-CORPS.md).
+`scripts/probe-search-body.mjs` lui pose directement la question. Ce que coûterait un index local du
+CORPS, et le choix de fond qu'il engage, sont chiffrés dans [RECHERCHE-CORPS.md](RECHERCHE-CORPS.md) ;
+la décision prise le 16/12/2026 est d'indexer **tout sauf le corps** — c'est l'index décrit plus bas.
 
 ## Comment une requête est découpée
 
@@ -70,16 +74,104 @@ sur son homonyme du dossier courant.
 - **200 résultats affichés** (`SEARCH_RESULT_LIMIT`), les plus récents d'abord. La bannière ne le cache
   pas : « 2 406 résultats · 200 affichés ». `total` compte **toutes** les correspondances, pas
   seulement celles qui tiennent à l'écran.
-- **Pas d'index plein texte local.** Ce serait la seule façon de chercher dans le corps sur un serveur
-  qui refuse `BODY`, mais cela veut dire stocker les corps de tous les messages de toutes les boîtes
-  dans PostgreSQL, les tenir synchronisés, et assumer ce que cela représente en volume et en
-  confidentialité. `ponytail:` plafond connu, chemin d'évolution = décision produit à prendre
-  explicitement, pas un détail d'implémentation.
+- **Un index local des EN-TÊTES, par boîte et sur demande — jamais du corps.** Sans index, chaque
+  recherche est un `SEARCH` IMAP sans index côté serveur, linéaire en taille de dossier (mesuré en
+  production le 16/12/2026 : p90 7,4 s, 23 s sur un dossier de 160 000 messages, 33 s pour « tous les
+  dossiers » d'une boîte de 146 000). L'index ramène ces recherches à la base ; ce qu'il garde, ce
+  qu'il ne garde jamais et ce qu'il ne sait pas faire sont dans la section suivante. Chercher dans le
+  CORPS resterait un autre choix (volume, confidentialité : [RECHERCHE-CORPS.md](RECHERCHE-CORPS.md)),
+  qui n'est pas pris.
+
+## L'index local des en-têtes
+
+Désactivé par défaut pour toute boîte. Le propriétaire l'active dans **Réglages → Comptes**, ligne
+« Index de recherche » de la boîte (routes `GET`/`PUT /api/accounts/[id]/search-index`, session
+seule, propriétaire seul — jamais un délégué, jamais une clé API ; cf. `docs/API.md`). La ligne
+affiche l'avancement (« 12 400 / 146 000 messages indexés, 3 dossiers en cours »), la date de la
+dernière synchronisation et, le cas échéant, l'erreur du dernier passage. **Désactiver EFFACE l'index
+de la boîte** (lignes et curseurs de dossiers, dans une transaction) : ce qui n'est plus voulu n'est
+plus stocké.
+
+**Ce qui est indexé, par message** (`search_index`, clé `(account_id, folder, uid)`, effacée avec la
+boîte) : dossier, UID, UIDVALIDITY du dossier, `Message-ID`, `In-Reply-To`, date, expéditeur (nom et
+adresse), destinataires, copies, objet, drapeaux lu / étoile, taille, présence et **noms des pièces
+jointes** (lus dans la STRUCTURE du message, jamais en téléchargeant une partie). `References` n'est
+pas dans l'enveloppe IMAP et demanderait une section d'en-tête : il n'est pas stocké.
+
+**Ce qui n'est JAMAIS indexé** : le corps, une partie du corps, un aperçu du corps. L'indexeur n'envoie
+qu'une seule forme de `FETCH` (UID, FLAGS, ENVELOPE, BODYSTRUCTURE, INTERNALDATE, RFC822.SIZE) ; le
+banc `scripts/check-search-indexer.mjs` journalise chaque commande du faux serveur et échoue sur un
+seul `BODY[`, `BODY.PEEK[` ou `RFC822` qui ne soit pas `.SIZE`, et vérifie qu'aucune colonne ne
+contient le texte du corps synthétique.
+
+**Pourquoi une table à part et pas `messages_cache`** : le tableau de bord, la liste « à traiter » et
+les compteurs lisent `messages_cache` en supposant une FENÊTRE récente ; y verser 300 000 lignes
+changerait leurs chiffres.
+
+**Comment la base cherche** : sous-chaîne insensible à la casse, la sémantique de `SEARCH` IMAP, servie
+par l'extension PostgreSQL `pg_trgm` (livrée avec l'image, `CREATE EXTENSION IF NOT EXISTS` au
+démarrage) et un index GIN trigrammes par champ cherché (`SEARCH_INDEX_FIELD_SQL`). Si la base refuse
+l'extension (droits), l'index ne peut pas être activé et la ligne le DIT (« Indisponible : l'extension
+pg_trgm n'est pas installée ») — pas de repli silencieux sur le chemin IMAP.
+
+**Le remplissage** (`lib/searchIndexer.ts`, lancé par le planificateur toutes les `INDEX_INTERVAL_MS`
+= 2 min ; un tour encore en cours fait sauter le tick) : les boîtes activées sont traitées l'une après
+l'autre, **une seule connexion IMAP par boîte** — la concurrence est ce qui ralentit tout le monde chez
+IONOS, un tour n'en ajoute jamais. Par dossier :
+
+1. **premier passage** (`complete = false`) : `UID SEARCH ALL` une fois, puis les enveloppes par lots
+   de `INDEX_BATCH_SIZE` = 500 UID consécutifs ; le curseur `last_uid` est écrit après chaque lot, un
+   redémarrage reprend où il s'était arrêté ;
+2. **incrémental** (`complete = true`) : seulement `UID last_uid+1:*`. Piège IMAP, reproduit par le
+   banc : `UID n:*` renvoie TOUJOURS le dernier message, même si `n` dépasse le plus grand UID — tout
+   ce qui est lu est filtré sur `uid > last_uid` dans le code ;
+3. **rapprochement** (toutes les `INDEX_RECONCILE_INTERVAL_MS` = 6 h, par dossier) : `UID SEARCH ALL`
+   pour retirer les lignes des messages déplacés ou supprimés par un autre client, `UID SEARCH SEEN` /
+   `FLAGGED` pour rafraîchir les deux drapeaux — trois listes d'UID, aucune enveloppe.
+
+UIDVALIDITY changée → les lignes du dossier sont supprimées et il repart du premier passage. Dossier
+disparu de `LIST` → ses lignes et son curseur disparaissent. Boîte injoignable → journal serveur,
+erreur écrite sur sa ligne pour l'écran, le tour passe à la boîte suivante.
+
+**Les écritures faites PAR SynapMail** (écran ou bot : suppression, déplacement, lu / non lu, étoile,
+unitaires ou en lot, règles comprises) n'attendent pas le rapprochement : les fonctions de mutation de
+`lib/imap.ts` tiennent l'index à jour au même endroit (un seul point par mutation) — la ligne source
+d'un message supprimé ou déplacé disparaît tout de suite, les drapeaux sont réécrits. La destination
+d'un déplacement arrive avec le tour incrémental suivant.
+
+**La recherche, boîte indexée** (les trois portées, flux compris) : tout dossier `complete` est cherché
+DANS LA BASE, avant qu'une connexion ne s'ouvre — mêmes termes, même ET entre termes, même OU entre
+champs, même tri par date décroissante, même plafond, même `total` réel, même enveloppe de réponse.
+Les dossiers encore en premier passage, et toute boîte non indexée, gardent le chemin IMAP, inchangé.
+La réponse (chaque ligne du flux) porte le champ additif `index: { folders, syncedAt }` : combien des
+dossiers cherchés la base a servis (`0` = IMAP pur, comme avant) et la plus ancienne synchronisation
+parmi eux.
+
+**Fraîcheur** : la boîte de réception, le dossier des envoyés (usage spécial `\Sent`) et, en
+`scope=folder`, le dossier demandé reçoivent EN PLUS une vérification IMAP de leur seule queue
+`uid > last_uid` — un `SEARCH` borné à une plage d'UID, une seule connexion pour la requête — pour
+qu'un mail arrivé ou envoyé depuis le dernier tour ne manque pas. Une boîte entièrement indexée coûte
+donc une connexion (zéro quand aucun dossier « frais » n'est cherché), contre une par dossier avant.
+**Les autres dossiers indexés ont au plus un tour de retard (2 min)**. Si le serveur refuse la queue
+d'un dossier frais, la réponse de la base pour ce dossier est conservée : seule la queue manque.
+
+**Vitesse, et le plafond assumé** (`scripts/check-search-by-index.mjs`, 200 000 lignes synthétiques,
+PostgreSQL 16 local, la même requête SANS index — index interdits au planificateur — comme référence
+dans le même run) : une recherche à deux termes répond en **13 ms** (224 correspondances, mêmes UID
+que la référence à 112 ms). Un terme de **2 caractères** n'est pas servi par les trigrammes (il en
+faut trois) : **117 ms** pour 20 000 correspondances, contre 212 ms sans index — plus lent qu'un vrai
+terme, toujours très loin des secondes du serveur. `ponytail:` plafond connu ; le chemin d'évolution
+serait un index bigrammes ou un minimum de 3 caractères, à décider sur une mesure réelle.
+
+**Ce que ces chiffres ne disent pas** : ils viennent d'une base locale et de données synthétiques, pas
+d'une boîte de 146 000 messages sur IONOS ; le temps du premier passage réel se mesure sur le
+staging avant toute conclusion.
 
 ## Ce que la recherche ne dit pas
 
-Elle ne cherche pas dans les pièces jointes, ni dans le corps (voir plus haut) ; un dossier que le
-serveur refuse d'ouvrir est sauté sans faire échouer la recherche, et une boîte injoignable l'est
-aussi. Le plafond de 200 résultats vaut **par dossier interrogé** : en portée large, la liste en
+Elle ne cherche jamais dans le corps (voir plus haut), ni dans le CONTENU des pièces jointes — leurs
+NOMS, oui, mais seulement pour une boîte indexée (`fields` le dit) ; un dossier que le serveur refuse
+d'ouvrir est sauté sans faire échouer la recherche (sa réponse de la base, s'il en a une, est gardée),
+et une boîte injoignable l'est aussi. Le plafond de 200 résultats vaut **par dossier interrogé** : en portée large, la liste en
 garde les 200 plus récents tous dossiers confondus, et `total` compte toutes les correspondances. Les mesures de cette page ont été
 prises sur **IONOS** : un autre serveur peut répondre autrement, et rien ici ne permet de l'extrapoler.
