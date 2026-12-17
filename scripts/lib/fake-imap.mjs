@@ -95,7 +95,11 @@ function tokenize(line) {
       continue
     }
     let a = ''
-    while (i < line.length && !' ()"'.includes(line[i])) { a += line[i]; i += 1 }
+    while (i < line.length && !' ()"'.includes(line[i])) {
+      a += line[i]; i += 1
+      // A section (`BODY.PEEK[HEADER.FIELDS (a b)]`) is ONE atom, spaces and parentheses included.
+      if (line[i - 1] === '[') { const end = line.indexOf(']', i); a += line.slice(i, end + 1); i = end + 1 }
+    }
     stack[stack.length - 1].push(a)
   }
   return out
@@ -203,8 +207,10 @@ export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-s
       else if (name === 'BODYSTRUCTURE' || name === 'BODY') parts.push(`BODYSTRUCTURE ${bodyStructure(m)}`)
       else if (name.startsWith('BODY[') || name.startsWith('BODY.PEEK[') || name === 'RFC822' || name === 'RFC822.TEXT' || name === 'RFC822.HEADER') {
         // The body IS served: a bench proves the indexer never asks, not that asking fails.
+        // A header section gets an empty header block: the synthetic message carries no extra header.
         const section = name.replace('.PEEK', '')
-        parts.push(`${section} {${Buffer.byteLength(m.body)}}\r\n${m.body}`)
+        const served = /^BODY\[HEADER/.test(section) ? '\r\n' : m.body
+        parts.push(`${section} {${Buffer.byteLength(served)}}\r\n${served}`)
       }
     }
     return `* ${seqOf(f, m)} FETCH (${parts.join(' ')})\r\n`
