@@ -5,6 +5,7 @@ import { getAccessibleAccount } from '@/lib/accountAccess'
 import { searchMessages } from '@/lib/imap'
 import { guardApiPayload, isMachineRequest } from '@/lib/promptGuard'
 import { withApiLog } from '@/lib/apiLog'
+import { THREAD_PARAMS, refuseInvalidAccount, refuseUnknownParam } from '@/lib/apiInput'
 
 export const dynamic = 'force-dynamic'
 
@@ -31,6 +32,8 @@ async function getHandler(req: Request) {
   const rawSubject = searchParams.get('subject')
   const folder = searchParams.get('folder') ?? 'INBOX'
   const accountParam = searchParams.get('account')
+  const refused = refuseUnknownParam(req, 'thread', THREAD_PARAMS) ?? refuseInvalidAccount(req, 'thread', accountParam)
+  if (refused) return refused
 
   if (!rawSubject) {
     return NextResponse.json({ messages: [] })

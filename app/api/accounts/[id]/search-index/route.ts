@@ -3,6 +3,7 @@ import { auth } from '@/lib/auth'
 import { query } from '@/lib/db'
 import { appOrigin } from '@/lib/appOrigin'
 import { API_DOC_PATH } from '@/lib/apiDocs'
+import { UUID_RE } from '@/lib/apiInput'
 import { getSearchIndexStatus, setSearchIndexEnabled } from '@/lib/searchIndex'
 import { TRIGRAM_EXTENSION } from '@/lib/searchIndexFields'
 
@@ -19,10 +20,6 @@ const DOC_ANCHOR = '#put-apiaccountsidsearch-index--session-only'
 
 const BODY_KEYS = ['enabled'] as const
 
-// Postgres refuses a non-UUID against the `id` column with an error, which would turn a
-// caller's typo into a 500. `lib/ged/documents.ts` has this test, but this route must
-// stand alone upstream, where that module does not exist.
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
  * A refused input says WHAT was wrong, WHERE, and where the right shape is written,

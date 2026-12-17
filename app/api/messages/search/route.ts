@@ -18,6 +18,7 @@ import {
 } from '@/lib/search'
 import type { SearchStreamState, SweepProgress } from '@/lib/search'
 import { withApiLog } from '@/lib/apiLog'
+import { SEARCH_PARAMS, refuseInvalidAccount, refuseUnknownParam } from '@/lib/apiInput'
 
 export const dynamic = 'force-dynamic'
 
@@ -239,6 +240,8 @@ async function getHandler(req: Request) {
   const folder = searchParams.get('folder') ?? 'INBOX'
   const accountParam = searchParams.get('account')
   const scope = readScope(searchParams.get(SCOPE_PARAM))
+  const refused = refuseUnknownParam(req, 'search', SEARCH_PARAMS) ?? refuseInvalidAccount(req, 'search', accountParam)
+  if (refused) return refused
 
   // Une requête n'a de sens que par ses TERMES : « a b » n'en porte aucun d'assez
   // long, et chercher « a b » tel quel ramènerait la boîte entière.

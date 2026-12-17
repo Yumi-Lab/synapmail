@@ -6,6 +6,7 @@ import { getMessage, deleteMessage, markRead, setFlagBulk } from '@/lib/imap'
 import { applyReadChange } from '@/lib/unreadCount'
 import { guardApiPayload, isMachineRequest } from '@/lib/promptGuard'
 import { withApiLog } from '@/lib/apiLog'
+import { MESSAGE_PARAMS, refuseInvalidAccount, refuseInvalidUid, refuseUnknownParam, type DocAnchor } from '@/lib/apiInput'
 
 export const dynamic = 'force-dynamic'
 
@@ -14,6 +15,12 @@ type AccountRow = {
   username: string; password_encrypted: string; prompt_guard: boolean;
   oauth_provider: string | null; oauth_access_token: string | null;
   oauth_refresh_token: string | null; oauth_expires_at: number | null;
+}
+
+function refusedInput(req: Request, anchor: DocAnchor, uid: string) {
+  return refuseUnknownParam(req, anchor, MESSAGE_PARAMS)
+    ?? refuseInvalidUid(req, anchor, uid)
+    ?? refuseInvalidAccount(req, anchor, new URL(req.url).searchParams.get('account'))
 }
 
 function accountConfig(account: AccountRow) {
@@ -39,6 +46,8 @@ async function getHandler(
   if ('denied' in gate) return gate.denied
   const authCtx = gate.ctx
 
+  const refused = refusedInput(req, 'message', params.id)
+  if (refused) return refused
   const { searchParams } = new URL(req.url)
   const accountId = searchParams.get('account')
   const folder = searchParams.get('folder') ?? 'INBOX'
@@ -68,6 +77,8 @@ async function patchHandler(
   if ('denied' in gate) return gate.denied
   const authCtx = gate.ctx
 
+  const refused = refusedInput(req, 'messagePatch', params.id)
+  if (refused) return refused
   const { searchParams } = new URL(req.url)
   const accountId = searchParams.get('account')
   const folder = searchParams.get('folder') ?? 'INBOX'
@@ -115,6 +126,8 @@ async function deleteHandler(
   if ('denied' in gate) return gate.denied
   const authCtx = gate.ctx
 
+  const refused = refusedInput(req, 'messageDelete', params.id)
+  if (refused) return refused
   const { searchParams } = new URL(req.url)
   const accountId = searchParams.get('account')
   const folder = searchParams.get('folder') ?? 'INBOX'

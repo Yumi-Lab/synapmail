@@ -7,6 +7,7 @@ import { sanitizeFolderName, joinFolderPath, renamedPath, rewritePath, samePath,
 import { resolveFolder } from '@/lib/folderResolve'
 import { detectSpecials } from '@/lib/specialFolders'
 import { withApiLog } from '@/lib/apiLog'
+import { FOLDERS_PARAMS, refuseInvalidAccount, refuseUnknownParam } from '@/lib/apiInput'
 
 export const dynamic = 'force-dynamic'
 
@@ -17,6 +18,8 @@ async function getHandler(req: Request) {
 
   const { searchParams } = new URL(req.url)
   const accountId = searchParams.get('account')
+  const refused = refuseUnknownParam(req, 'folders', FOLDERS_PARAMS) ?? refuseInvalidAccount(req, 'folders', accountId)
+  if (refused) return refused
 
   try {
     type AccountRow = {

@@ -5,6 +5,7 @@ import { toImapConfig } from '@/lib/accounts'
 import { getAttachmentContent } from '@/lib/imap'
 import { isMachineRequest } from '@/lib/promptGuard'
 import { withApiLog } from '@/lib/apiLog'
+import { ATTACHMENT_PARAMS, refuseInvalidAccount, refuseInvalidUid, refuseUnknownParam } from '@/lib/apiInput'
 
 export const dynamic = 'force-dynamic'
 
@@ -27,6 +28,10 @@ async function getHandler(
 
   const { searchParams } = new URL(req.url)
   const accountId = searchParams.get('account')
+  const refused = refuseUnknownParam(req, 'attachment', ATTACHMENT_PARAMS)
+    ?? refuseInvalidUid(req, 'attachment', params.id)
+    ?? refuseInvalidAccount(req, 'attachment', accountId)
+  if (refused) return refused
   const folder = searchParams.get('folder') ?? 'INBOX'
   const partIdx = parseInt(params.partId)
 

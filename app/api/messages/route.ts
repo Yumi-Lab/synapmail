@@ -8,6 +8,7 @@ import { FOCUS_SCAN, FOCUS_THRESHOLD, imapFilterOf, withPriority } from '@/lib/f
 import { FOCUS_FILTER, PRIORITY_SORT, byPriorityThenDate } from '@/lib/flags'
 import { guardApiPayload, isMachineRequest } from '@/lib/promptGuard'
 import { withApiLog } from '@/lib/apiLog'
+import { MESSAGES_PARAMS, refuseInvalidAccount, refuseInvalidPositiveInt, refuseUnknownParam } from '@/lib/apiInput'
 
 export const dynamic = 'force-dynamic'
 
@@ -17,6 +18,12 @@ async function getHandler(req: Request) {
   const authCtx = gate.ctx
 
   const { searchParams } = new URL(req.url)
+  const accountParam = searchParams.get('account')
+  const refused = refuseUnknownParam(req, 'messages', MESSAGES_PARAMS)
+    ?? refuseInvalidAccount(req, 'messages', accountParam)
+    ?? refuseInvalidPositiveInt(req, 'messages', 'page', searchParams.get('page'))
+    ?? refuseInvalidPositiveInt(req, 'messages', 'perPage', searchParams.get('perPage'))
+  if (refused) return refused
   const folder = searchParams.get('folder') ?? 'INBOX'
   const filter = (searchParams.get('filter') ?? 'all') as MailListFilter
   const isFocus = filter === FOCUS_FILTER
@@ -25,7 +32,6 @@ async function getHandler(req: Request) {
   const page = isFocus ? 1 : parseInt(searchParams.get('page') ?? '1')
   const perPage = isFocus ? FOCUS_SCAN : parseInt(searchParams.get('perPage') ?? '30')
   const byPriority = isFocus || searchParams.get('sort') === PRIORITY_SORT
-  const accountParam = searchParams.get('account')
 
   try {
     type AccountRow = {

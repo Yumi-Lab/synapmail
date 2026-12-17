@@ -133,6 +133,12 @@ The prose here stays the reference for the side effects and the error cases a co
 - `403 Forbidden` — authenticated but missing the required role (admin routes) or a disabled feature (e.g. `REGISTRATION_ENABLED=false`).
 - `404 Not Found` — resource doesn't exist, or exists but isn't owned by the caller (ownership is enforced by a `WHERE ... AND user_id = $N` / `account_id` join on every query — a foreign id you don't own reads as 404, not 403).
 - `400 Bad Request` — missing/invalid required fields.
+- `422 Unprocessable Entity` — `{ error, code, field, docs }`: an input the caller can correct, refused BEFORE any database or mail-server access. `code` is stable, `error` names the offending value and the accepted shape, `field` the parameter (query name, or `id` for a path segment), `docs` the absolute address of the route's own section here. On the mail-reading routes (`GET /api/messages`, `/api/messages/search`, `/api/messages/thread`, `/api/messages/[id]` and its attachment route, `GET /api/folders`):
+  - `invalid_id` — `account` is not a mailbox UUID (an e-mail address, for instance).
+  - `invalid_uid` — the path `id` of a message route is not an IMAP uid (a positive integer): `/api/messages/None`.
+  - `invalid_param` — `page` or `perPage` is not a positive integer.
+  - `unknown_param` — a query parameter the route does not read; the message names the one most likely meant (`accountId` → "use `account`") or lists the accepted names. Nothing is ignored silently: before this, `?accountId=` was dropped and the DEFAULT mailbox served instead.
+  - `invalid_body` — `PUT /api/accounts/[id]/search-index` only, see that route.
 - `409 Conflict` — duplicate unique constraint (e.g. registering an email that already exists).
 - `500 Internal Server Error` — `{ error: String(err) }`, generally an upstream IMAP/SMTP/DB failure.
 
