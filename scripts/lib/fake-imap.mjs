@@ -96,6 +96,8 @@ function tokenize(line) {
     }
     let a = ''
     while (i < line.length && !' ()"'.includes(line[i])) { a += line[i]; i += 1 }
+    // A bracketed section (`BODY.PEEK[HEADER.FIELDS (a b)]`) is ONE atom: it holds spaces and parentheses.
+    if (a.includes('[') && !a.includes(']')) { const end = line.indexOf(']', i); a += line.slice(i, end + 1); i = end + 1 }
     stack[stack.length - 1].push(a)
   }
   return out
@@ -135,6 +137,8 @@ export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-s
     inReplyTo: m.inReplyTo ?? null,
     attachments: m.attachments ?? [],
     body: m.body ?? `SYNTHETIC-BODY-${m.uid} this text must never reach the index`,
+    /** Extra header lines, lower-case names (`{ 'list-unsubscribe': '<mailto:…>' }`). */
+    headers: m.headers ?? {},
     size: m.size ?? 2048 + m.uid,
   })
   /** Appends a message to a folder with the folder's next UID. */
@@ -191,6 +195,15 @@ export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-s
     return ok
   }
 
+  /** The header lines of a message, all of them or only the fields a `HEADER.FIELDS (…)` section names. */
+  const headerBlock = (m, section) => {
+    const wanted = section.match(/\((.*)\)/)?.[1].toLowerCase().split(/\s+/) ?? null
+    const all = {
+      from: addressText([m.from]), to: addressText(m.to), subject: m.subject ?? '',
+      date: m.date.toUTCString(), 'message-id': m.messageId ?? '', ...m.headers,
+    }
+    return Object.entries(all).filter(([k]) => !wanted || wanted.includes(k)).map(([k, v]) => `${k}: ${v}\r\n`).join('') + '\r\n'
+  }
   const fetchItems = (f, m, items) => {
     const parts = [`UID ${m.uid}`]
     for (const it of items.flat()) {
@@ -203,8 +216,11 @@ export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-s
       else if (name === 'BODYSTRUCTURE' || name === 'BODY') parts.push(`BODYSTRUCTURE ${bodyStructure(m)}`)
       else if (name.startsWith('BODY[') || name.startsWith('BODY.PEEK[') || name === 'RFC822' || name === 'RFC822.TEXT' || name === 'RFC822.HEADER') {
         // The body IS served: a bench proves the indexer never asks, not that asking fails.
-        const section = name.replace('.PEEK', '')
-        parts.push(`${section} {${Buffer.byteLength(m.body)}}\r\n${m.body}`)
+        // A header section (`BODY.PEEK[HEADER.FIELDS (list-unsubscribe x-priority)]`, what the
+        // message list asks for) gets the message's header lines instead, in the request's case.
+        const section = str(it).replace(/\.PEEK/i, '')
+        const content = /\[HEADER/i.test(section) ? headerBlock(m, section) : m.body
+        parts.push(`${section} {${Buffer.byteLength(content)}}\r\n${content}`)
       }
     }
     return `* ${seqOf(f, m)} FETCH (${parts.join(' ')})\r\n`
