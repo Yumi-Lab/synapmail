@@ -230,10 +230,11 @@ try {
       `received ${res.status} ${res.text.slice(0, 300)}`)
   }
   // A path id that is not a UUID would make Postgres throw on `id = $1`: refused before the query, never a 500.
-  for (const method of ['GET', 'PUT']) {
-    const res = await call(statusPath(NEGATIVE ? accountId : 'not-a-uuid'), { method, cookie: owner.cookie, body: method === 'PUT' ? { enabled: true } : undefined })
+  // '-'.repeat(36) is 36 characters long: a length-only test would let it through to Postgres.
+  for (const badId of ['not-a-uuid', '-'.repeat(36)]) for (const method of ['GET', 'PUT']) {
+    const res = await call(statusPath(NEGATIVE ? accountId : badId), { method, cookie: owner.cookie, body: method === 'PUT' ? { enabled: true } : undefined })
     const e = res.json ?? {}
-    check(`E7 ${method} on a non-UUID id is a 422 naming field "id", code invalid_id, an English message and the doc link`,
+    check(`E7 ${method} on a non-UUID id (${badId.length === 36 ? '36 dashes' : badId}) is a 422 naming field "id", code invalid_id, an English message and the doc link`,
       res.status === 422 && e.code === 'invalid_id' && e.field === 'id' && typeof e.error === 'string' && e.error.length > 0 && e.docs === expectedDocs,
       `received ${res.status} ${res.text.slice(0, 300)}`)
   }

@@ -22,7 +22,7 @@ const BODY_KEYS = ['enabled'] as const
 // Postgres refuses a non-UUID against the `id` column with an error, which would turn a
 // caller's typo into a 500. `lib/ged/documents.ts` has this test, but this route must
 // stand alone upstream, where that module does not exist.
-const UUID_RE = /^[0-9a-f-]{36}$/i
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
  * A refused input says WHAT was wrong, WHERE, and where the right shape is written,
