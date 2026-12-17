@@ -137,7 +137,9 @@ erreur écrite sur sa ligne pour l'écran, le tour passe à la boîte suivante.
 unitaires ou en lot, règles comprises) n'attendent pas le rapprochement : les fonctions de mutation de
 `lib/imap.ts` tiennent l'index à jour au même endroit (un seul point par mutation) — la ligne source
 d'un message supprimé ou déplacé disparaît tout de suite, les drapeaux sont réécrits. La destination
-d'un déplacement arrive avec le tour incrémental suivant.
+d'un déplacement arrive avec le tour incrémental suivant. Si la base refuse cette écriture alors que le
+serveur a déjà accepté la sienne, la mutation reste un succès pour l'appelant : l'échec est journalisé
+côté serveur et le rapprochement suivant remet la ligne d'équerre (au plus un intervalle de retard).
 
 **La recherche, boîte indexée** (les trois portées, flux compris) : tout dossier `complete` est cherché
 DANS LA BASE, avant qu'une connexion ne s'ouvre — mêmes termes, même ET entre termes, même OU entre

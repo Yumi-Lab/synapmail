@@ -13,9 +13,9 @@
  *      (indexed / total / folders complete and pending / last sync);
  *   D. `PUT { enabled: false }` ERASES them: zero `search_index` row, zero
  *      `search_index_folders` row for the mailbox, the other mailbox untouched;
- *   E. every malformed body is a 422 that names the field, carries a stable code and an
- *      absolute documentation link, and writes NOTHING (the index of an enabled mailbox
- *      survives a refused request);
+ *   E. every malformed body, and a path id that is not a UUID, is a 422 that names the
+ *      field, carries a stable code and an absolute documentation link, and writes NOTHING
+ *      (the index of an enabled mailbox survives a refused request);
  *   F. owner only: another user's session reads 404 on GET and PUT; an API key with every
  *      scope and the mailbox granted reads 401 (session only);
  *   G. deleting the mailbox cascades through index rows, folder cursors and the switch;
@@ -227,6 +227,14 @@ try {
     check(`${label} is a 422 naming field "${field}", code invalid_body, an English message and the doc link`,
       res.status === 422 && e.code === 'invalid_body' && e.field === field && typeof e.error === 'string'
         && e.error.length > 0 && e.docs === expectedDocs,
+      `received ${res.status} ${res.text.slice(0, 300)}`)
+  }
+  // A path id that is not a UUID would make Postgres throw on `id = $1`: refused before the query, never a 500.
+  for (const method of ['GET', 'PUT']) {
+    const res = await call(statusPath(NEGATIVE ? accountId : 'not-a-uuid'), { method, cookie: owner.cookie, body: method === 'PUT' ? { enabled: true } : undefined })
+    const e = res.json ?? {}
+    check(`E7 ${method} on a non-UUID id is a 422 naming field "id", code invalid_id, an English message and the doc link`,
+      res.status === 422 && e.code === 'invalid_id' && e.field === 'id' && typeof e.error === 'string' && e.error.length > 0 && e.docs === expectedDocs,
       `received ${res.status} ${res.text.slice(0, 300)}`)
   }
   const untouched = await counts(accountId)

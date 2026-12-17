@@ -26,7 +26,8 @@
  *   H. FOLDER GONE — a folder missing from LIST loses its rows and its cursor.
  *   I. MUTATIONS BY SYNAPMAIL — delete / move / read / star / folder read / empty /
  *      delete folder / rename folder through `lib/imap.ts` update the index AT ONCE,
- *      before any round.
+ *      before any round; an index write refused after the server's acceptance does not
+ *      fail the mutation (logged, left to the reconcile).
  *   J. UNREACHABLE — a mailbox whose login is refused is recorded (`last_error`, status
  *      `error`) and does not stop the next mailbox of the same round; fixed, it clears.
  *   K. DISABLE — switching off leaves zero rows; the next round opens no connection to it.
@@ -298,6 +299,18 @@ try {
   check('I9 delete folder: rows and cursor gone', await count(account.id, 'Archive2') === 0 && !(await cursor(account.id, 'Archive2')))
   await processSearchIndex()
   check('I10 after a round, the index equals what the server holds', await count(account.id) === imap.folders.INBOX.messages.length + imap.folders.Sent.messages.length)
+  // The server accepted the write, then the index refuses it: the mutation is still a success for the caller.
+  await sql(`CREATE OR REPLACE FUNCTION bench_sidx_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'bench: index unwritable'; END $$`)
+  await sql('CREATE TRIGGER bench_sidx_refuse BEFORE UPDATE ON search_index FOR EACH ROW EXECUTE FUNCTION bench_sidx_refuse()')
+  let thrown = null
+  try { await imapLib.markReadBulk(cfg, 'INBOX', ['44'], false) } catch (err) { thrown = err } finally {
+    await sql('DROP TRIGGER IF EXISTS bench_sidx_refuse ON search_index')
+    await sql('DROP FUNCTION IF EXISTS bench_sidx_refuse()')
+  }
+  const server44 = imap.folders.INBOX.messages.find(m => m.uid === 44)
+  check('I11 an index write refused after the server accepted the flag does not fail the mutation (logged, left to the reconcile)',
+    thrown === null && !server44.flags.has('\\Seen') && (await row(account.id, 'INBOX', 44)).is_read === true,
+    `thrown=${thrown?.message ?? null} serverSeen=${server44?.flags.has('\\Seen')} indexRead=${(await row(account.id, 'INBOX', 44))?.is_read}`)
 
   // ── J. unreachable mailbox ─────────────────────────────────────────────────────────
   console.log('J. an unreachable mailbox does not stop the others')

@@ -215,32 +215,44 @@ export async function searchIndexFolders(
  * accepted the change. A mailbox that is not indexed simply has no row to touch; the
  * `account_id` is optional on `AccountConfig`, and a config without it can only come
  * from a path that never indexed anything.
+ *
+ * The server has ALREADY accepted the write when these run: a database failure here
+ * is logged and left to the reconcile round, never thrown — otherwise a done deletion
+ * would be reported to the caller as a failed one.
  */
 
 const uidsOf = (uids: readonly string[]): number[] => uids.map(Number)
 
+async function afterServerWrite(what: string, write: () => Promise<unknown>): Promise<void> {
+  try {
+    await write()
+  } catch (err) {
+    console.error(`[search-index] ${what} not applied to the index, the reconcile round will catch up:`, err)
+  }
+}
+
 /** Deleted or moved away: the source row disappears (the destination arrives with the next round). */
 export async function indexForget(accountId: string | undefined, folder: string, uids: readonly string[]): Promise<void> {
   if (!accountId || !uids.length) return
-  await query('DELETE FROM search_index WHERE account_id = $1 AND folder = $2 AND uid = ANY($3::bigint[])',
-    [accountId, folder, uidsOf(uids)])
+  await afterServerWrite('forget', () => query('DELETE FROM search_index WHERE account_id = $1 AND folder = $2 AND uid = ANY($3::bigint[])',
+    [accountId, folder, uidsOf(uids)]))
 }
 
 export async function indexSetRead(accountId: string | undefined, folder: string, uids: readonly string[], read: boolean): Promise<void> {
   if (!accountId || !uids.length) return
-  await query('UPDATE search_index SET is_read = $4 WHERE account_id = $1 AND folder = $2 AND uid = ANY($3::bigint[])',
-    [accountId, folder, uidsOf(uids), read])
+  await afterServerWrite('read flag', () => query('UPDATE search_index SET is_read = $4 WHERE account_id = $1 AND folder = $2 AND uid = ANY($3::bigint[])',
+    [accountId, folder, uidsOf(uids), read]))
 }
 
 export async function indexSetStarred(accountId: string | undefined, folder: string, uids: readonly string[], starred: boolean): Promise<void> {
   if (!accountId || !uids.length) return
-  await query('UPDATE search_index SET is_starred = $4 WHERE account_id = $1 AND folder = $2 AND uid = ANY($3::bigint[])',
-    [accountId, folder, uidsOf(uids), starred])
+  await afterServerWrite('star flag', () => query('UPDATE search_index SET is_starred = $4 WHERE account_id = $1 AND folder = $2 AND uid = ANY($3::bigint[])',
+    [accountId, folder, uidsOf(uids), starred]))
 }
 
 export async function indexMarkFolderRead(accountId: string | undefined, folder: string): Promise<void> {
   if (!accountId) return
-  await query('UPDATE search_index SET is_read = true WHERE account_id = $1 AND folder = $2 AND NOT is_read', [accountId, folder])
+  await afterServerWrite('folder read', () => query('UPDATE search_index SET is_read = true WHERE account_id = $1 AND folder = $2 AND NOT is_read', [accountId, folder]))
 }
 
 /**
@@ -250,8 +262,8 @@ export async function indexMarkFolderRead(accountId: string | undefined, folder:
  */
 export async function indexForgetFolder(accountId: string | undefined, folder: string): Promise<void> {
   if (!accountId) return
-  await transaction(async q => {
+  await afterServerWrite('forget folder', () => transaction(async q => {
     await q('DELETE FROM search_index WHERE account_id = $1 AND folder = $2', [accountId, folder])
     await q('DELETE FROM search_index_folders WHERE account_id = $1 AND folder = $2', [accountId, folder])
-  })
+  }))
 }

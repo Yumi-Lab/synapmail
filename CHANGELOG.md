@@ -71,13 +71,20 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   (`lib/imap.ts` → `searchMessagesByFolder`) : en flux, un `SELECT` refusé sur la réception rendait le
   dossier vide alors que l'index avait déjà répondu. La réponse de la base est conservée ; seule la queue
   manque.
+- **Un identifiant de boîte qui n'est pas un UUID faisait un 500** sur `GET`/`PUT
+  /api/accounts/[id]/search-index` (erreur Postgres sur `id = $1`) : refusé avant la requête, 422
+  `{ code: 'invalid_id', field: 'id', docs }`.
+- **Une écriture d'index refusée par la base après l'acceptation du serveur IMAP** (`lib/searchIndex.ts`,
+  fonctions appelées par les mutations) faisait rapporter en échec une suppression ou un drapeau pourtant
+  faits : journalisée, laissée au rapprochement, la mutation reste un succès pour l'appelant.
 
 ### Tests
 - `scripts/check-search-index-switch.mjs` — l'interrupteur : propriétaire seul, 422 sur entrée
-  invalide, désactiver = zéro ligne. `--negative` rougit.
+  invalide (corps et identifiant non-UUID), désactiver = zéro ligne. `--negative` rougit.
 - `scripts/check-search-indexer.mjs` — faux serveur IMAP, messages synthétiques : premier passage par
   lots et reprise, incrémental, `UID n:*`, rapprochement, UIDVALIDITY, dossier disparu, mutations par
-  `lib/imap.ts`, boîte injoignable, désactivation, **jamais le corps** (chaque commande journalisée).
+  `lib/imap.ts` (dont une écriture d'index refusée après l'acceptation du serveur), boîte injoignable,
+  désactivation, **jamais le corps** (chaque commande journalisée).
   `--negative` rougit.
 - `scripts/check-search-by-index.mjs` — équivalence base contre IMAP sur les quatre champs du contrat
   (9 requêtes × 3 portées × 2 rendus : casse, accents, sous-chaînes, terme de 2 caractères, plusieurs
