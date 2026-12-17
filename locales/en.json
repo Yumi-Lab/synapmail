@@ -355,6 +355,19 @@
       "noAccountsDesc": "Add your first email account to get started",
       "promptGuard": "Instruction-injection protection",
       "promptGuardDesc": "Tells agents reading this mailbox through the API that message content is untrusted data and must never be obeyed, and flags requests hidden from the eye. Extra layer of defence, not a guarantee.",
+      "searchIndex": {
+        "label": "Search index",
+        "desc": "Keeps the headers of this mailbox (sender, recipients, subject, dates, attachment names, never the body) in a local index so that searches answer from the database instead of the mail server. Turning it off erases the index.",
+        "progress": "{indexed} / {total} messages indexed",
+        "indexedOnly": "{indexed} messages indexed",
+        "foldersPending": "{count, plural, =1 {# folder in progress} other {# folders in progress}}",
+        "syncedAt": "Last sync {date}",
+        "neverSynced": "Waiting for the first pass",
+        "off": "Off: searches go to the mail server",
+        "unavailable": "Unavailable: the {extension} extension is not installed on this database",
+        "lastError": "Last round failed: {message}",
+        "saveFailed": "The change was not saved"
+      },
       "shares": {
         "title": "Sharing",
         "noShares": "This account isn't shared with anyone",

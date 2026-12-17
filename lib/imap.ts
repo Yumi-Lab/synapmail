@@ -9,6 +9,10 @@ import type { MailListFilter } from './flags'
 import { SEARCH_FIELDS, SEARCH_RESULT_LIMIT, orderFoldersForSearch, splitFolderPasses } from './search'
 import type { FolderRank } from './search'
 import { detectSpecials } from './specialFolders'
+import { indexForget, indexForgetFolder, indexMarkFolderRead, indexSetRead, indexSetStarred, searchIndexFolders } from './searchIndex'
+import type { IndexedFolder } from './searchIndex'
+import { SEARCH_INDEX_FIELDS } from './searchIndexFields'
+import type { SearchedField } from './searchIndexFields'
 import type { Message, Folder, AuthResults } from '@/types/email'
 
 /**
@@ -53,6 +57,21 @@ export function detectAttachments(structure: Record<string, unknown> | null | un
   const children = structure.childNodes as Record<string, unknown>[] | undefined
   if (children?.length) return children.some(detectAttachments)
   return false
+}
+
+/**
+ * The file names of the attachments, read from the body STRUCTURE alone — no part is
+ * ever downloaded. Same walk as `detectAttachments`; a part counted there without a
+ * name (bare `attachment` disposition) contributes nothing here.
+ */
+export function attachmentNames(structure: Record<string, unknown> | null | undefined): string[] {
+  if (!structure) return []
+  const children = structure.childNodes as Record<string, unknown>[] | undefined
+  if (children?.length) return children.flatMap(attachmentNames)
+  const params = structure.parameters as Record<string, string> | undefined
+  const dispParams = structure.dispositionParameters as Record<string, string> | undefined
+  const name = dispParams?.filename || params?.name
+  return name && detectAttachments(structure) ? [name] : []
 }
 
 function parseAuthResults(headerLines: ReadonlyArray<{ key: string; line: string }>): AuthResults {
@@ -426,6 +445,7 @@ export async function deleteMessage(
   try {
     await client.mailboxOpen(folder)
     await client.messageDelete(uid, { uid: true })
+    await indexForget(account.id, folder, [uid])
   } finally {
     await client.logout()
   }
@@ -441,6 +461,7 @@ export async function moveMessage(
   try {
     await client.mailboxOpen(folder)
     await client.messageMove(uid, destination, { uid: true })
+    await indexForget(account.id, folder, [uid])
   } finally {
     await client.logout()
   }
@@ -460,6 +481,7 @@ export async function markRead(
     } else {
       await client.messageFlagsRemove(uid, ['\\Seen'], { uid: true })
     }
+    await indexSetRead(account.id, folder, [uid], read)
   } finally {
     await client.logout()
   }
@@ -496,6 +518,7 @@ export async function setFlagBulk(
     if (flag !== null) {
       await client.messageFlagsAdd(uidSet, [FLAG_IMAP_FLAG, ...keywordsForFlag(flag)], { uid: true })
     }
+    await indexSetStarred(account.id, folder, uids, flag !== null)
   } finally {
     await client.logout()
   }
@@ -516,6 +539,7 @@ export async function markReadBulk(
     } else {
       await client.messageFlagsRemove(uidSet, ['\\Seen'], { uid: true })
     }
+    await indexSetRead(account.id, folder, uids, read)
   } finally {
     await client.logout()
   }
@@ -530,6 +554,7 @@ export async function deleteMessagesBulk(
   try {
     await client.mailboxOpen(folder)
     await client.messageDelete(uids.join(','), { uid: true })
+    await indexForget(account.id, folder, uids)
   } finally {
     await client.logout()
   }
@@ -545,6 +570,7 @@ export async function moveMessagesBulk(
   try {
     await client.mailboxOpen(folder)
     await client.messageMove(uids.join(','), destination, { uid: true })
+    await indexForget(account.id, folder, uids)
   } finally {
     await client.logout()
   }
@@ -745,6 +771,7 @@ export async function renameFolder(account: AccountConfig, path: string, newPath
   const client = await createClient(account)
   try {
     await client.mailboxRename(path, newPath)
+    await indexForgetFolder(account.id, path)
   } finally {
     await client.logout()
   }
@@ -754,6 +781,7 @@ export async function deleteFolder(account: AccountConfig, path: string): Promis
   const client = await createClient(account)
   try {
     await client.mailboxDelete(path)
+    await indexForgetFolder(account.id, path)
   } finally {
     await client.logout()
   }
@@ -766,6 +794,7 @@ export async function markFolderRead(account: AccountConfig, path: string): Prom
   try {
     const mailbox = await client.mailboxOpen(path)
     if (mailbox.exists > 0) await client.messageFlagsAdd('1:*', ['\\Seen'])
+    await indexMarkFolderRead(account.id, path)
   } finally {
     await client.logout()
   }
@@ -778,6 +807,7 @@ export async function emptyFolder(account: AccountConfig, path: string): Promise
     const mailbox = await client.mailboxOpen(path)
     if (mailbox.exists === 0) return 0
     await client.messageDelete('1:*')
+    await indexForgetFolder(account.id, path)
     return mailbox.exists
   } finally {
     await client.logout()
@@ -827,6 +857,61 @@ export const SEARCH_CONNECTIONS = 4
 
 /** Ce qu'une recherche rapporte : les messages RENDUS et le nombre de correspondances. */
 export type SearchOutcome = { messages: Message[]; total: number }
+
+/**
+ * Where a search may answer from the local index (`lib/searchIndex.ts`) instead of the
+ * server: `folders` = the complete folders of the mailbox (empty when it has no index,
+ * so a caller may always pass what `indexedFolders()` returns), `fresh` = the folders
+ * whose TAIL above `last_uid` is checked on the server anyway, so that a message that
+ * arrived since the last round is not missed — the inbox, the sent folder, and under
+ * scope `folder` the folder asked for. Without a plan, everything goes to the server.
+ */
+export type SearchIndexPlan = { folders: ReadonlyMap<string, IndexedFolder>; fresh: readonly string[] }
+const NO_INDEX: SearchIndexPlan = { folders: new Map(), fresh: [] }
+
+/**
+ * A folder the server refused during a search. For an indexed folder, the answer holds
+ * it up to `syncedAt` and the messages above the index's cursor were NOT checked; for a
+ * folder without an index (`syncedAt` null), nothing of it was searched. Never silent:
+ * a caller reading "no match" must know which folders that verdict does not cover.
+ */
+export type UnverifiedFolder = { folder: string; syncedAt: string | null }
+const unverifiedFolder = (folder: string, plan: SearchIndexPlan): UnverifiedFolder =>
+  ({ folder, syncedAt: plan.folders.get(folder)?.syncedAt ?? null })
+
+/**
+ * What the answer says of the index: how many folders it served, its oldest `synced_at`
+ * among them, and the folders the server refused (`unverified`, empty when every folder
+ * was checked).
+ */
+export type SearchIndexCoverage = { folders: number; syncedAt: string | null; unverified: UnverifiedFolder[] }
+
+/**
+ * The folders of `list` the plan serves from the index, the ones still checked on the
+ * server, the connections that takes, and the coverage to report.
+ */
+function planFor(folders: readonly string[], plan: SearchIndexPlan) {
+  const indexed = folders.filter(f => plan.folders.has(f))
+  const syncedAt = indexed.map(f => plan.folders.get(f)!.syncedAt).filter((d): d is string => !!d).sort()[0] ?? null
+  // Served by the server: the folders without an index, and the tail of the fresh indexed ones.
+  const onServer = folders.filter(f => !plan.folders.has(f) || plan.fresh.includes(f))
+  // A tail is one SEARCH bounded to a UID range — cheap — so the tails share ONE connection
+  // and never add to what the unindexed folders need: a fully indexed mailbox costs one.
+  const unindexed = onServer.filter(f => !plan.folders.has(f)).length
+  return {
+    indexed,
+    onServer,
+    connections: Math.min(SEARCH_CONNECTIONS, Math.max(unindexed, onServer.length ? 1 : 0)),
+    coverage: { folders: indexed.length, syncedAt, unverified: [] } as SearchIndexCoverage,
+  }
+}
+
+/** The index outcome of a folder and its server tail, as ONE folder outcome. */
+const mergeOutcomes = (a: SearchOutcome, b: SearchOutcome): SearchOutcome =>
+  ({ messages: [...a.messages, ...b.messages], total: a.total + b.total })
+
+/** The fields a folder's answer covered: the index adds the attachment names. */
+const fieldsOf = (fromIndex: boolean): readonly SearchedField[] => (fromIndex ? SEARCH_INDEX_FIELDS : SEARCH_FIELDS)
 
 /**
  * Les dossiers d'un compte, DANS L'ORDRE où une recherche « tous les dossiers »
@@ -888,12 +973,26 @@ export async function listFolderPasses(account: AccountConfig): Promise<{ first:
 }
 
 /** Ce qu'un dossier vient de rapporter, dès qu'il l'a rapporté. */
-export type SearchChunk = SearchOutcome & { folder: string; searched: number; folders: number }
+export type SearchChunk = SearchOutcome & {
+  folder: string
+  searched: number
+  folders: number
+  /** What THIS folder's answer covered, and what the index served over the whole call. */
+  fields: readonly SearchedField[]
+  index: SearchIndexCoverage
+}
 
 /**
  * Cherche dossier par dossier et RESTITUE AU FIL DE L'EAU : la recherche « tous
  * les dossiers » devient utile dès le premier dossier rendu, au lieu d'attendre
  * la couverture complète (mesuré : ~30 s pour 101 dossiers, à ~300 ms l'un).
+ *
+ * With a `plan`, the complete folders of an indexed mailbox are answered from the
+ * database FIRST, in one query and before any connection is opened; only the
+ * folders the plan leaves to the server — those without an index, and the tail of
+ * the fresh ones — are queued for the IMAP workers, and a worker opens its
+ * connection only when it takes one of them. A fully indexed mailbox therefore
+ * costs one connection for the tails, none when there is no fresh folder.
  *
  * `signal` coupe proprement : les dossiers restants ne sont pas ouverts et les
  * connexions sont fermées par le `finally` de chaque ouvrier.
@@ -902,19 +1001,31 @@ export async function* searchMessagesByFolder(
   account: AccountConfig,
   folders: string[],
   terms: string[],
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  plan: SearchIndexPlan = NO_INDEX,
 ): AsyncGenerator<SearchChunk> {
   if (terms.length === 0 || folders.length === 0) return
-  const queue = [...folders]
+  const { indexed, onServer, connections, coverage } = planFor(folders, plan)
+  const fromIndex = await searchIndexFolders(account.id ?? '', indexed, terms)
+  const queue = [...onServer]
   // Un canal minimal : les ouvriers déposent, le générateur retire. Pas de
   // bibliothèque pour trois lignes, et l'ordre de restitution est celui des
   // RÉPONSES, qui est précisément ce qu'on veut afficher.
   const ready: SearchChunk[] = []
   let wake: (() => void) | null = null
-  const deliver = (chunk: SearchChunk) => { ready.push(chunk); wake?.(); wake = null }
   let searched = 0
+  // A chunk's `index.unverified` speaks for ITS folder only: the whole-call list is the union.
+  const deliver = (folder: string, outcome: SearchOutcome, unverified: UnverifiedFolder[] = []) => {
+    searched += 1
+    ready.push({ ...outcome, folder, searched, folders: folders.length, fields: fieldsOf(plan.folders.has(folder)), index: { ...coverage, unverified } })
+    wake?.()
+    wake = null
+  }
+  // The index answers at once for the folders whose tail is not checked on the server.
+  for (const folder of indexed) if (!onServer.includes(folder)) deliver(folder, fromIndex.get(folder)!)
 
   const worker = async () => {
+    if (signal?.aborted) return
     const client = await createClient(account)
     // Couper ENTRE deux dossiers ne suffit pas : un `SEARCH` sur un gros dossier
     // dure des dizaines de secondes (mesuré 23 s sur un dossier de 163 783
@@ -927,16 +1038,18 @@ export async function* searchMessagesByFolder(
       for (let folder = queue.shift(); folder !== undefined; folder = queue.shift()) {
         if (signal?.aborted) return
         try {
-          const outcome = await searchOpenFolder(client, folder, terms)
-          searched += 1
-          deliver({ ...outcome, folder, searched, folders: folders.length })
+          const cursor = plan.folders.get(folder)
+          const outcome = await searchOpenFolder(client, folder, terms, cursor?.lastUid)
+          deliver(folder, cursor ? mergeOutcomes(fromIndex.get(folder)!, outcome) : outcome)
         } catch {
           // Un dossier illisible ne fait pas échouer la recherche entière ; il
-          // compte quand même comme couvert, sinon la progression n'arrive jamais à
-          // son terme. Une connexion coupée par l'abandon passe ici aussi : la
-          // boucle s'arrête au tour suivant, sur le test de `signal`.
-          searched += 1
-          deliver({ messages: [], total: 0, folder, searched, folders: folders.length })
+          // compte dans la progression, sinon elle n'arrive jamais à son terme, mais
+          // la réponse le NOMME dans `index.unverified`. Une connexion coupée par
+          // l'abandon passe ici aussi : la boucle s'arrête au tour suivant, sur le
+          // test de `signal`.
+          // A fresh indexed folder whose tail the server refuses still has its index
+          // answer — only the tail is lost, not the folder.
+          deliver(folder, fromIndex.get(folder) ?? { messages: [], total: 0 }, [unverifiedFolder(folder, plan)])
         }
       }
     } finally {
@@ -945,7 +1058,7 @@ export async function* searchMessagesByFolder(
     }
   }
 
-  const running = Array.from({ length: Math.min(SEARCH_CONNECTIONS, folders.length) }, worker)
+  const running = Array.from({ length: connections }, worker)
   const all = Promise.allSettled(running)
   let done = false
   all.then(() => { done = true; wake?.(); wake = null })
@@ -969,38 +1082,50 @@ export async function* searchMessagesByFolder(
  * Un dossier illisible est ignoré quand d'autres restent à couvrir.
  *
  * `terms` vient de `parseQuery` (lib/search.ts) : TOUS doivent correspondre.
+ * `plan` : same meaning as in `searchMessagesByFolder` — the folders it serves from
+ * the index never open a connection; a fresh indexed folder adds its server tail.
  */
 export async function searchMessagesIn(
   account: AccountConfig,
   folders: string[],
-  terms: string[]
-): Promise<SearchOutcome> {
-  if (terms.length === 0) return { messages: [], total: 0 }
-  const queue = [...folders]
-  const worker = async (): Promise<SearchOutcome> => {
+  terms: string[],
+  plan: SearchIndexPlan = NO_INDEX,
+): Promise<SearchOutcome & { fields: readonly SearchedField[]; index: SearchIndexCoverage }> {
+  const { indexed, onServer, connections, coverage } = planFor(folders, plan)
+  const fields = fieldsOf(indexed.length > 0)
+  if (terms.length === 0) return { messages: [], total: 0, fields, index: coverage }
+  const fromIndex = await searchIndexFolders(account.id ?? '', indexed, terms)
+  const queue = [...onServer]
+  const worker = async (): Promise<SearchOutcome & { unverified: UnverifiedFolder[] }> => {
     const client = await createClient(account)
     try {
       const found: Message[] = []
       let total = 0
+      const unverified: UnverifiedFolder[] = []
       for (let folder = queue.shift(); folder !== undefined; folder = queue.shift()) {
         try {
-          const outcome = await searchOpenFolder(client, folder, terms)
+          const outcome = await searchOpenFolder(client, folder, terms, plan.folders.get(folder)?.lastUid)
           found.push(...outcome.messages)
           total += outcome.total
         } catch (err) {
-          if (folders.length === 1) throw err
+          // The only folder asked for, and nothing from the index to answer with: fail.
+          // Otherwise the folder is skipped and NAMED in `index.unverified`.
+          if (folders.length === 1 && !fromIndex.has(folder)) throw err
+          unverified.push(unverifiedFolder(folder, plan))
         }
       }
-      return { messages: found, total }
+      return { messages: found, total, unverified }
     } finally {
       await client.logout()
     }
   }
-  const workers = Array.from({ length: Math.min(SEARCH_CONNECTIONS, folders.length) }, worker)
-  const outcomes = await Promise.all(workers)
+  const workers = await Promise.all(Array.from({ length: connections }, worker))
+  const outcomes = [...Array.from(fromIndex.values()), ...workers]
   return {
     messages: outcomes.flatMap(o => o.messages),
     total: outcomes.reduce((sum, o) => sum + o.total, 0),
+    fields,
+    index: { ...coverage, unverified: workers.flatMap(w => w.unverified) },
   }
 }
 
@@ -1033,7 +1158,8 @@ export async function searchMessages(
 async function searchOpenFolder(
   client: ImapFlow,
   folder: string,
-  terms: string[]
+  terms: string[],
+  afterUid?: number,
 ): Promise<SearchOutcome> {
   const lock = await client.getMailboxLock(folder)
   try {
@@ -1042,11 +1168,14 @@ async function searchOpenFolder(
       // `{ uid: true }` est indispensable : sans lui le serveur renvoie des NUMÉROS
       // DE SÉQUENCE, que le `fetch` ci-dessous relirait comme des UID — donc les
       // mauvais messages dès qu'un message a été supprimé du dossier.
+      // `afterUid` bounds the search to the TAIL the index does not hold yet
+      // (`UID n:*`). IMAP quirk: `n:*` always names the last message, even when `n`
+      // is above the highest UID — so the answer is filtered on `uid > afterUid`.
       const result = await client.search(
-        { or: SEARCH_FIELDS.map(field => ({ [field]: term })) },
+        { ...(afterUid !== undefined ? { uid: `${afterUid + 1}:*` } : {}), or: SEARCH_FIELDS.map(field => ({ [field]: term })) },
         { uid: true }
       )
-      const uids = Array.isArray(result) ? result : []
+      const uids = (Array.isArray(result) ? result : []).filter(uid => afterUid === undefined || uid > afterUid)
       if (matching === null) matching = uids
       else {
         const keep = new Set(uids)

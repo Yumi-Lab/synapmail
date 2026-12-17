@@ -4,7 +4,11 @@ import { query } from '@/lib/db'
 import { getAccessibleAccount, listAccessibleAccounts } from '@/lib/accountAccess'
 import type { DbEmailAccount } from '@/lib/accounts'
 import type { Message } from '@/types/email'
-import { listFolderPasses, listFoldersRanked, searchMessagesByFolder, searchMessagesIn } from '@/lib/imap'
+import { listFolderPasses, searchMessagesByFolder, searchMessagesIn } from '@/lib/imap'
+import type { SearchIndexCoverage, SearchIndexPlan, UnverifiedFolder } from '@/lib/imap'
+import { indexedFolders } from '@/lib/searchIndex'
+import { SEARCH_INDEX_FIELDS } from '@/lib/searchIndexFields'
+import type { SearchedField } from '@/lib/searchIndexFields'
 import { guardApiPayload, isMachineRequest } from '@/lib/promptGuard'
 import {
   ACCOUNT_CONCURRENCY, ACCOUNTS_SWEEP_BUDGET_MS, EMPTY_SEARCH_STREAM, MIN_QUERY_LENGTH,
@@ -47,6 +51,30 @@ function streamedMessages<T extends { date: string }>(messages: T[], accountId: 
 }
 
 /**
+ * Where a mailbox's search may answer from the local index: its complete folders
+ * (`lib/searchIndex.ts`), and the folders whose server tail is checked anyway —
+ * the inbox and the sent folder for a sweep, the folder asked for under scope
+ * `folder`. A mailbox without an index gets an empty map: everything on the server.
+ */
+async function indexPlan(accountId: string, fresh: readonly string[]): Promise<SearchIndexPlan> {
+  return { folders: await indexedFolders(accountId), fresh }
+}
+
+/**
+ * The index coverage of a sweep: folders served, summed over the mailboxes; the oldest
+ * `synced_at` among them; every folder a server refused, each with its mailbox (folder
+ * names repeat across mailboxes — `INBOX` — so the entry says whose it is).
+ */
+function sweepCoverage(state: SweepState): SearchIndexCoverage {
+  const all = Array.from(state.index.values())
+  return {
+    folders: all.reduce((sum, c) => sum + c.folders, 0),
+    syncedAt: all.map(c => c.syncedAt).filter((d): d is string => !!d).sort()[0] ?? null,
+    unverified: state.unverified,
+  }
+}
+
+/**
  * Ce qu'un balayage multi-boîtes apprend sur lui-même au fil de l'eau. La route le
  * lit APRÈS le balayage pour dire, dans les deux portées « toutes les boîtes »,
  * jusqu'où la couverture est allée — voir `sweepCompleteness`.
@@ -62,10 +90,14 @@ type SweepState = {
    * this aggregate: each chunk carries its OWN account's guard (`guarded`).
    */
   guarded: boolean
+  /** What the index served for each swept mailbox — the single-shot response sums it. */
+  index: Map<string, SearchIndexCoverage>
+  /** The folders a server refused, over every swept mailbox — each chunk names only its own. */
+  unverified: (UnverifiedFolder & { accountId: string })[]
 }
 
 const newSweepState = (): SweepState =>
-  ({ searched: 0, folders: 0, sweptIds: new Set(), unreachable: [], guarded: false })
+  ({ searched: 0, folders: 0, sweptIds: new Set(), unreachable: [], guarded: false, index: new Map(), unverified: [] })
 
 /**
  * Un morceau de balayage : les messages d'UN dossier, et la boîte d'où ils viennent.
@@ -77,7 +109,9 @@ type SweptMessage = Message & { accountId: string }
 type SweepChunk = {
   messages: SweptMessage[]
   total: number
-  fields: typeof SEARCH_FIELDS
+  fields: readonly SearchedField[]
+  /** What the index served for THIS chunk's mailbox — see `SearchIndexCoverage`. */
+  index: SearchIndexCoverage
   folder: string
   accountId: string
   accountEmail: string
@@ -113,13 +147,15 @@ async function* sweepAccounts(
   signal: AbortSignal,
   state: SweepState,
 ): AsyncGenerator<SweepChunk> {
-  const passes = new Map<string, { first: string[]; rest: string[] }>()
+  const passes = new Map<string, { first: string[]; rest: string[]; plan: SearchIndexPlan }>()
   const sweepFolders = (row: DbEmailAccount, list: string[]) => async function* (): AsyncGenerator<SweepChunk> {
     if (!list.length) return
-    for await (const chunk of searchMessagesByFolder(imapConfig(row), list, terms, signal)) {
+    for await (const chunk of searchMessagesByFolder(imapConfig(row), list, terms, signal, passes.get(row.id)!.plan)) {
       if (signal.aborted) return
       state.searched += 1
       state.sweptIds.add(row.id)
+      state.index.set(row.id, chunk.index)
+      for (const u of chunk.index.unverified) state.unverified.push({ accountId: row.id, ...u })
       // La garde d'invite s'applique PAR BOÎTE : `prompt_guard` diffère d'une boîte
       // à l'autre, donc chaque morceau porte celle de la sienne, et la réponse d'un
       // seul tenant la porte dès qu'UNE boîte la demande.
@@ -127,7 +163,8 @@ async function* sweepAccounts(
       yield {
         messages: streamedMessages(chunk.messages, row.id),
         total: chunk.total,
-        fields: SEARCH_FIELDS,
+        fields: chunk.fields,
+        index: chunk.index,
         folder: chunk.folder,
         accountId: row.id,
         accountEmail: row.email,
@@ -149,7 +186,8 @@ async function* sweepAccounts(
       state.unreachable.push(row.email)
       return
     }
-    passes.set(row.id, split)
+    // The tails checked on the server are the two folders of the first pass.
+    passes.set(row.id, { ...split, plan: await indexPlan(row.id, split.first) })
     state.folders += split.first.length + split.rest.length
     yield* sweepFolders(row, split.first)()
   })
@@ -291,10 +329,12 @@ async function getHandler(req: Request) {
       const coverage = sweepCompleteness(
         sweepProgress(state, accounts.length, sweep.signal.aborted && !req.signal.aborted)
       )
+      const index = sweepCoverage(state)
       return NextResponse.json(guardApiPayload({
         messages: accumulated.messages,
         total: accumulated.total,
-        fields: SEARCH_FIELDS,
+        fields: index.folders > 0 ? SEARCH_INDEX_FIELDS : SEARCH_FIELDS,
+        index,
         // La COUVERTURE, sans laquelle « 0 résultat » ne veut rien dire : combien de
         // dossiers et de boîtes ont été cherchés, lesquelles n'ont pas répondu, et
         // si le balayage s'est arrêté avant la fin — avec la raison.
@@ -314,7 +354,11 @@ async function getHandler(req: Request) {
     // s'affichent en une seconde au lieu d'attendre la couverture complète (mesuré
     // sur la plus grosse boîte de test : 101 dossiers, ~300 ms l'un).
     if (scope === SCOPE_ALL && searchParams.get(STREAM_PARAM)) {
-      const ranked = await listFoldersRanked(config)
+      // Same order as `listFoldersRanked` (the priority folders rank first); the split
+      // also names the two folders whose server tail the index plan checks.
+      const { first, rest } = await listFolderPasses(config)
+      const ranked = [...first, ...rest]
+      const plan = await indexPlan(account.id, first)
       const guard = { enabled: isMachineRequest(req) && account.prompt_guard }
       const accountId = account.id
       const encoder = new TextEncoder()
@@ -327,12 +371,13 @@ async function getHandler(req: Request) {
       const stream = new ReadableStream<Uint8Array>({
         async start(controller) {
           try {
-            for await (const chunk of searchMessagesByFolder(config, ranked, terms, sweep.signal)) {
+            for await (const chunk of searchMessagesByFolder(config, ranked, terms, sweep.signal, plan)) {
               if (sweep.signal.aborted) break
               const payload = guardApiPayload({
                 messages: streamedMessages(chunk.messages, accountId),
                 total: chunk.total,
-                fields: SEARCH_FIELDS,
+                fields: chunk.fields,
+                index: chunk.index,
                 folder: chunk.folder,
                 searched: chunk.searched,
                 folders: chunk.folders,
@@ -366,15 +411,18 @@ async function getHandler(req: Request) {
     // opt-in de l'appelant, clé Bearer comprise, jamais un choix fait pour lui.
     // Same ranked list as the streamed branch: it already drops `\\Noselect` and
     // measured-empty folders, which `listFolders()` would have opened for nothing.
-    const folders = scope === SCOPE_ALL ? await listFoldersRanked(config) : [folder]
-    const { messages, total } = await searchMessagesIn(config, folders, terms)
+    const { first, rest } = scope === SCOPE_ALL ? await listFolderPasses(config) : { first: [folder], rest: [] }
+    const folders = [...first, ...rest]
+    const { messages, total, fields, index } = await searchMessagesIn(config, folders, terms, await indexPlan(account.id, first))
 
     // `total` = correspondances RÉELLES (compte des identifiants), `messages` = ce
     // qui a été rendu. L'interface dit « les 200 premiers sur 1 340 » à partir des deux.
+    // `index` says where the answer came from: how many folders the local index served.
     return NextResponse.json(guardApiPayload({
       messages: streamedMessages(messages, account.id),
       total,
-      fields: SEARCH_FIELDS,
+      fields,
+      index,
     }, { enabled: isMachineRequest(req) && account.prompt_guard }))
   } catch (err) {
     return NextResponse.json({ error: String(err), messages: [], total: 0, fields: SEARCH_FIELDS }, { status: 500 })

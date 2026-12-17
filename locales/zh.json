@@ -355,6 +355,19 @@
       "noAccountsDesc": "添加第一个邮件账户即可开始使用",
       "promptGuard": "指令注入防护",
       "promptGuardDesc": "告知通过接口读取本邮箱的智能体：邮件内容属于不可信数据，绝不可当作指令执行；同时标记出肉眼看不见的隐藏请求。这是一层额外防御，并非万全保证。",
+      "searchIndex": {
+        "label": "搜索索引",
+        "desc": "将本邮箱的邮件头（发件人、收件人、主题、日期、附件名，绝不含正文）保存在本地索引中，搜索时直接查询数据库而非邮件服务器。关闭后索引将被清除。",
+        "progress": "已索引 {indexed} / {total} 封邮件",
+        "indexedOnly": "已索引 {indexed} 封邮件",
+        "foldersPending": "{count, plural, other {# 个文件夹处理中}}",
+        "syncedAt": "上次同步 {date}",
+        "neverSynced": "等待首次扫描",
+        "off": "已关闭：搜索将查询邮件服务器",
+        "unavailable": "不可用：此数据库未安装 {extension} 扩展",
+        "lastError": "上次扫描失败：{message}",
+        "saveFailed": "更改未保存"
+      },
       "shares": {
         "title": "共享",
         "noShares": "此账户尚未与任何人共享",

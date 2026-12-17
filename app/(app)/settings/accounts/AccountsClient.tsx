@@ -15,6 +15,7 @@ import type { EmailAccount } from '@/types/account'
 import { AccountWizard } from './AccountWizard'
 import type { AccountFormData } from './AccountWizard'
 import { AccountSharesPanel } from './AccountSharesPanel'
+import { SearchIndexRow } from './SearchIndexRow'
 import { AccountAvatar } from '@/components/layout/AccountAvatar'
 import { AccountColorPicker } from '@/components/settings/AccountColorPicker'
 import { SettingsPage, SettingsHeader, Toggle } from '@/components/settings/primitives'
@@ -348,6 +349,7 @@ export function AccountsClient({ initialError, initialSuccess }: Props) {
                     />
                   </span>
                 </div>
+                <SearchIndexRow accountId={account.id} />
               </div>
               {expandedShareId === account.id && (
                 <AccountSharesPanel accountId={account.id} accountEmail={account.email} />

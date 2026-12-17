@@ -5,6 +5,94 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased] — fork Yumi-Lab (branche `feat/search-index`) — un index local des en-têtes, par boîte — 2026-12-16
+
+### Résumé
+- La recherche interrogeait le serveur IMAP à chaque appel, par un `SEARCH` sans index, linéaire en
+  taille de dossier — mesuré en production le 16/12/2026 : 28 088 recherches par clé API en 7 jours
+  (la route la plus appelée), p90 7,4 s, max 448 s ; 23 s pour un dossier de 160 000 messages ; 33 s
+  pour « tous les dossiers » d'une boîte de 146 000. Les bots dépassaient leurs délais et relançaient,
+  et la concurrence sur les connexions IONOS ralentissait tout le monde. Désormais, **boîte par boîte
+  et sur demande**, les EN-TÊTES sont gardés dans un index local et les recherches répondent depuis la
+  base ; **jamais le corps** (décision : « on peut indexer tout sauf le corps du mail »).
+
+### Added
+- **Index de recherche par boîte** (`lib/searchIndex.ts`, `lib/searchIndexFields.ts`, `lib/db.ts`) :
+  tables `search_index` (une ligne par message : dossier, UID, UIDVALIDITY, `Message-ID`,
+  `In-Reply-To`, date, expéditeur, destinataires, copies, objet, drapeaux, taille, présence et NOMS des
+  pièces jointes — jamais le corps ni un extrait), `search_index_mailboxes` (l'interrupteur) et
+  `search_index_folders` (un curseur par dossier). Table dédiée et non `messages_cache`, que le tableau
+  de bord et les compteurs lisent comme une fenêtre récente. Correspondance par sous-chaîne insensible
+  à la casse — la sémantique de `SEARCH` IMAP — servie par l'extension PostgreSQL `pg_trgm` et un index
+  GIN trigrammes par champ ; si la base refuse l'extension, l'index ne s'active pas et l'écran le dit.
+  Désactivé par défaut ; **désactiver efface l'index de la boîte**.
+- **Interrupteur dans Réglages → Comptes** (`app/(app)/settings/accounts/SearchIndexRow.tsx`, routes
+  `GET`/`PUT /api/accounts/[id]/search-index`, session seule, propriétaire seul — jamais un délégué ni
+  une clé API) : ligne « Index de recherche » par boîte possédée, avec l'avancement (« 12 400 / 146 000
+  messages indexés, 3 dossiers en cours »), la dernière synchronisation et l'erreur du dernier passage
+  s'il y en a une. Textes en `en` / `fr` / `zh`. Une entrée invalide reçoit un 422 qui porte le code,
+  le message, le champ fautif et le lien de la documentation.
+- **L'indexeur** (`lib/searchIndexer.ts`, lancé par le planificateur toutes les 2 min) : les boîtes
+  activées l'une après l'autre, **une seule connexion IMAP par boîte**. Premier passage par lots de 500
+  enveloppes avec un curseur repris après redémarrage ; puis seulement `UID last_uid+1:*` (le dernier
+  message que `UID n:*` renvoie toujours est filtré sur `uid > last_uid`) ; rapprochement toutes les
+  6 h (lignes mortes retirées, drapeaux rafraîchis, UIDVALIDITY changée → dossier reconstruit, dossier
+  disparu → lignes supprimées). Une boîte injoignable n'arrête pas les autres. L'unique `FETCH` demande
+  UID, FLAGS, ENVELOPE, BODYSTRUCTURE, INTERNALDATE et RFC822.SIZE — un banc échoue sur tout `BODY[`,
+  `BODY.PEEK[` ou `RFC822`.
+- **La recherche répond depuis la base** (`lib/imap.ts` → `searchMessagesIn` / `searchMessagesByFolder`,
+  `app/api/messages/search/`) pour tout dossier complet d'une boîte indexée, dans les trois portées et
+  en flux : mêmes termes, même ET entre termes, même OU entre champs, même tri, même plafond, même
+  `total`, même enveloppe de réponse ; les dossiers encore en premier passage et les boîtes sans index
+  gardent le chemin IMAP, inchangé. Champ additif `index: { folders, syncedAt, unverified }` dans chaque
+  réponse et chaque ligne de flux (`docs/API.md`, `docs/openapi.json`) ; `unverified` nomme les dossiers
+  que le serveur a refusés pendant la recherche — un dossier indexé dont la queue n'a pas été vérifiée
+  (avec la date de sa dernière synchronisation) ou un dossier sans index dont rien n'a été cherché
+  (`syncedAt: null`) — pour qu'un « aucun résultat » ne soit jamais pris pour une couverture complète ;
+  vide quand tout a été vérifié. Les noms des pièces jointes s'ajoutent aux
+  champs cherchés quand la base répond, et `fields` le dit. **Fraîcheur** : la réception, les envoyés
+  et, en portée « ce dossier », le dossier demandé reçoivent en plus une vérification IMAP de leur seule
+  queue au-dessus du curseur, sur une seule connexion ; les autres dossiers ont au plus un tour de
+  retard. Mesuré sur 200 000 lignes synthétiques : deux termes en 13 ms (référence sans index 112 ms,
+  mêmes correspondances) ; un terme de 2 caractères, que les trigrammes ne servent pas, 117 ms —
+  plafond assumé, écrit dans `docs/SEARCH.md`.
+
+### Changed
+- **Les écritures faites par SynapMail tiennent l'index à jour** (`lib/imap.ts`, fonctions de mutation :
+  suppression, déplacement, lu / non lu, étoile, unitaires et en lot, règles comprises) : la ligne
+  source d'un message supprimé ou déplacé disparaît tout de suite, les drapeaux sont réécrits — la
+  recherche suivante ne rend pas d'UID mort sans attendre le rapprochement.
+- **`docs/SEARCH.md`** : la section « Pas d'index plein texte local » laisse place à la description de
+  l'index (ce qui est gardé, ce qui ne l'est jamais, le remplissage, la fraîcheur, les plafonds) ;
+  `docs/RECHERCHE-CORPS.md` renvoie à la décision prise.
+
+### Fixed
+- **Un dossier frais dont le serveur refusait la queue perdait sa réponse de la base**
+  (`lib/imap.ts` → `searchMessagesByFolder`) : en flux, un `SELECT` refusé sur la réception rendait le
+  dossier vide alors que l'index avait déjà répondu. La réponse de la base est conservée ; seule la queue
+  manque.
+- **Un identifiant de boîte qui n'est pas un UUID faisait un 500** sur `GET`/`PUT
+  /api/accounts/[id]/search-index` (erreur Postgres sur `id = $1`) : refusé avant la requête, 422
+  `{ code: 'invalid_id', field: 'id', docs }`.
+- **Une écriture d'index refusée par la base après l'acceptation du serveur IMAP** (`lib/searchIndex.ts`,
+  fonctions appelées par les mutations) faisait rapporter en échec une suppression ou un drapeau pourtant
+  faits : journalisée, laissée au rapprochement, la mutation reste un succès pour l'appelant.
+
+### Tests
+- `scripts/check-search-index-switch.mjs` — l'interrupteur : propriétaire seul, 422 sur entrée
+  invalide (corps et identifiant non-UUID), désactiver = zéro ligne. `--negative` rougit.
+- `scripts/check-search-indexer.mjs` — faux serveur IMAP, messages synthétiques : premier passage par
+  lots et reprise, incrémental, `UID n:*`, rapprochement, UIDVALIDITY, dossier disparu, mutations par
+  `lib/imap.ts` (dont une écriture d'index refusée après l'acceptation du serveur), boîte injoignable,
+  désactivation, **jamais le corps** (chaque commande journalisée).
+  `--negative` rougit.
+- `scripts/check-search-by-index.mjs` — équivalence base contre IMAP sur les quatre champs du contrat
+  (9 requêtes × 3 portées × 2 rendus : casse, accents, sous-chaînes, terme de 2 caractères, plusieurs
+  termes), pièces jointes en sur-ensemble, une connexion pour une boîte indexée, fraîcheur, mutations
+  par l'API, dossier incomplet à côté de complets, queue refusée par le serveur, 200 000 lignes
+  chronométrées avec la référence sans index dans le même run. `--negative` (index corrompu à la main)
+  rougit.
+
 ## [Unreleased] — fork Yumi-Lab — 2026-12-03
 
 ### Résumé

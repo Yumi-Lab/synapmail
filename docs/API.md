@@ -188,6 +188,36 @@ Partial update — any subset of the `POST` body fields, plus `promptGuard: bool
 ### `DELETE /api/accounts/[id]` 🔑 Bearer (`accounts:delete`)
 `{ success: true }`, or `404` if not owned.
 
+### `GET /api/accounts/[id]/search-index` — session only
+Where the local search index of that mailbox stands. **Owner only**: a delegate reads `404`, and an API key is never accepted here, whatever its scopes.
+
+The index keeps the HEADERS of a mailbox (sender, recipients, subject, date, flags, size, attachment names) in Postgres so that a search answers from the database instead of an unindexed IMAP `SEARCH`. It never holds a body, a part of one, or a preview. Off by default for every mailbox.
+
+**Response** `{ data: SearchIndexStatus }`
+```ts
+interface SearchIndexStatus {
+  enabled: boolean
+  available: boolean        // false when the database lacks the pg_trgm extension: enabling is refused
+  indexed: number           // rows in the index for this mailbox
+  total: number             // messages the folders report, summed; 0 until the first pass has listed them
+  foldersComplete: number
+  foldersPending: number
+  syncedAt: string | null   // last folder synchronisation, null before the first one
+  error: string | null      // what stopped the last indexing round on this mailbox (the server's words), null when it went through
+}
+```
+
+**How it fills** (scheduler, every 2 minutes, mailboxes one after the other, ONE IMAP connection each): a first pass fetches envelopes by batches of 500 UIDs per folder and saves its cursor after every batch (a restart resumes, never restarts); once a folder is complete, each round only fetches `UID last+1:*`; every 6 hours a folder's whole UID list and its read/starred flags are compared with the rows (messages moved or deleted by another client disappear, flags are refreshed). A changed `UIDVALIDITY` rebuilds the folder; a folder gone from the server loses its rows. Deletions, moves and flag changes made through this API or the screen update the index immediately. The indexer never asks the server for a body, a part or a header section.
+
+### `PUT /api/accounts/[id]/search-index` — session only
+Turns the index on or off. **Owner only**, same rule as `GET`.
+
+**Body** `{ enabled: boolean }` — exactly that key, nothing else.
+
+Enabling records the choice; the scheduler fills the index on its next round. **Disabling erases the index of that mailbox** (every row and every folder cursor) in one transaction: what is no longer wanted is no longer stored.
+
+Returns the same `SearchIndexStatus` as `GET`, after the change. `422` on any body that is not exactly `{ enabled: boolean }` — a missing or non-boolean `enabled`, an unknown key, a non-object or unparsable body — as `{ error, code: 'invalid_body', field, docs }`: `field` names the offending key (`enabled`, the unknown key, or `body`), `docs` is the absolute address of this section, nothing is written. A path `id` that is not a UUID is refused the same way, as `{ code: 'invalid_id', field: 'id' }` (on `GET` too), before any query. `409 { code: 'search_index_unavailable' }` when `enabled: true` is asked of a database without `pg_trgm` (not an input error: nothing the caller sends can fix it). `404` if the mailbox is not yours.
+
 ### `POST /api/accounts/test` 🔑 Bearer (`accounts:create`)
 Connectivity check, used by the account wizard before saving. Doesn't touch the DB.
 
@@ -468,6 +498,8 @@ Server-side IMAP `SEARCH` over `from`, `to`, `cc` and `subject` — **not** the 
 **`stream=1`** (scopes `all` and `accounts`) — an **opt-in of the caller, Bearer keys included**: never sent, the answer stays the one JSON object below, whatever the scope. Sent, the response becomes `application/x-ndjson` (read the `Content-Type` before calling `json()` on the body): one JSON object per folder covered, as it completes, plus a final `{ unreachable: string[] }` line if a mailbox could not be opened. Each line carries `messages`, `total`, `folder`, `searched`/`folders` (and, under `accounts`, `accountId`, `accountEmail`, `accounts`). Use it for a progressive UI; the caller aggregates and de-duplicates by `accountId`+`folder`+`uid`. Under `accounts`, each line carries the `aiSafety` wrapper **of its own mailbox** — a chunk from a mailbox with the guard off never inherits it from a guarded mailbox swept earlier; the aggregated (non-stream) response carries it as soon as any swept mailbox has the guard on.
 
 **Response** ⚠ non-standard envelope — `{ messages: Message[], total, fields }` (`accountId` added to each message), or `{ messages: [], total: 0, fields, error }` on IMAP failure (HTTP 500).
+
+**Where the answer came from — `index`.** For a mailbox whose [search index](#get-apiaccountsidsearch-index---session-only) is on, every folder the indexer has completed is searched **in the local database** (same terms, same AND between terms, same OR between fields, same date order, same 200-per-folder cap, same real `total`); the folders still in their first pass, and every mailbox without an index, keep the IMAP path. Every response (and every streamed line) carries the additive `index: { folders: number, syncedAt: string | null, unverified: { folder: string, syncedAt: string | null }[] }` — how many of the searched folders the database served (`0` = pure IMAP, as before), the oldest `synced_at` among them, and **the folders the mail server refused during this search** (`unverified`, empty when every folder was checked): an indexed folder whose tail above the cursor could not be checked is listed with its `syncedAt` (the answer covers it up to that date, nothing newer); a folder without an index that the server refused is listed with `syncedAt: null` (nothing of it was searched). A machine caller reading "no match" MUST read `unverified`: a reply that arrived after `syncedAt` in a listed folder is not covered by that verdict. In a stream, each line names only its own folder; the single JSON answer carries the union; under `scope=accounts` each entry also carries `accountId` (folder names repeat across mailboxes). Under `scope=folder`, a refused folder that the index holds answers `200` with the index's hits plus the entry (not an error); a refused folder with no index stays a `500`, as before. When `folders > 0`, `fields` also lists `attachments`: the index matches attachment **names** too (read from the message structure, never a body), so such an answer is a superset of IMAP's on that field; the names themselves are not returned. **Freshness**: the inbox, the sent folder and, under `scope=folder`, the folder asked for are also checked on the server for the tail above the index's cursor (one bounded `UID n:*` search, one connection per request), so a message that arrived or was sent since the last indexing round is found; the other indexed folders lag by at most one round (2 min). Deletions, moves and flag changes made through this API are applied to the index at once.
 
 Under `scope=accounts` **without** `stream=1` the scope is honoured all the same — the same multi-mailbox sweep runs and the result is aggregated into that one JSON — and the response additionally reports its **coverage**, because "0 results" is meaningless without it:
 

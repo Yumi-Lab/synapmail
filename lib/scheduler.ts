@@ -12,6 +12,7 @@ import { DELIVERY_RETENTION_DAYS, processWebhookDeliveries, purgeOldDeliveries }
 import { imapWebhookSource } from './webhookSource'
 import { TRIGGER_FOLDERS, accountsToScan, scanFolder } from './webhookTrigger'
 import { toImapConfig } from './accounts'
+import { INDEX_INTERVAL_MS, processSearchIndex } from './searchIndexer'
 
 type AccountRow = {
   id: string; email: string; smtp_host: string; smtp_port: number; smtp_secure: boolean;
@@ -531,6 +532,12 @@ export function startScheduler(): void {
   setInterval(() => {
     processGed().catch(err => console.error('[scheduler/ged]', err))
   }, GED_INTERVAL_MS)
+
+  // Search index (lane search-index) — one round over the opted-in mailboxes, in series,
+  // one connection each; a round still running makes the tick skip (lib/searchIndexer.ts)
+  setInterval(() => {
+    processSearchIndex().catch(err => console.error('[scheduler/search-index]', err))
+  }, INDEX_INTERVAL_MS)
 
   // API key request log cleanup — every 6 hours, plus one pass shortly after boot
   setInterval(() => {

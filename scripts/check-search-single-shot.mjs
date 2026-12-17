@@ -3,7 +3,10 @@
  * Minor follow-up of PR-29: the single-shot search route (no `stream=1`) had its
  * own copy of the streamed branch's sort + cap, and under `scope=all` it swept
  * `listFolders()` — every folder, `\Noselect` and measured-empty ones included —
- * while the streamed branch already swept the ranked, filtered list.
+ * while the streamed branch already swept the ranked, filtered list. Since the
+ * search index (lane `search-index`, I3) both branches take the ranked list as the
+ * two passes of `listFolderPasses()` — the first pass names the folders whose
+ * server tail is checked beside the index — so that is the shape checked here.
  *
  * Pure: reads the route source, runs nothing, no network, no database.
  *
@@ -23,8 +26,8 @@ const check = (label, ok, detail = '') => {
 let route = readFileSync(new URL('../app/api/messages/search/route.ts', import.meta.url), 'utf8')
 if (NEGATIVE) {
   route = route
-    .replace('scope === SCOPE_ALL ? await listFoldersRanked(config) : [folder]',
-      'scope === SCOPE_ALL ? (await listFolders(config)).map(f => f.path) : [folder]')
+    .replace("scope === SCOPE_ALL ? await listFolderPasses(config) : { first: [folder], rest: [] }",
+      "scope === SCOPE_ALL ? { first: (await listFolders(config)).map(f => f.path), rest: [] } : { first: [folder], rest: [] }")
     .replace('messages: streamedMessages(messages, account.id),',
       'messages: messages.sort((a, b) => Date.parse(b.date) - Date.parse(a.date)).slice(0, SEARCH_RESULT_LIMIT).map(m => ({ ...m, accountId: account.id })),')
 }
@@ -33,7 +36,7 @@ if (NEGATIVE) {
 const single = (route.split('opt-in de l\'appelant')[1] ?? '').replace(/^\s*\/\/.*$/gm, '')
 check('the one-shot branch exists', single.length > 0)
 check('scope=all sweeps the RANKED folder list, the same one the stream uses',
-  /scope === SCOPE_ALL \? await listFoldersRanked\(config\)/.test(single) && !/listFolders\(/.test(single))
+  /scope === SCOPE_ALL \? await listFolderPasses\(config\)/.test(single) && !/listFolders\(/.test(single))
 check('no folder lister other than the ranked ones is imported',
   !/\blistFolders\b/.test(route.split('\n').find(l => l.includes("from '@/lib/imap'")) ?? ''))
 check('sort + cap + accountId go through streamedMessages(), not a second copy',

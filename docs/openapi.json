@@ -6944,7 +6944,54 @@
                   "items": {
                     "type": "string"
                   },
-                  "description": "The header fields the search covered."
+                  "description": "The header fields the search covered: `from`, `to`, `cc`, `subject`, plus `attachments` when the local search index served at least one folder."
+                },
+                "index": {
+                  "type": "object",
+                  "required": [
+                    "folders",
+                    "syncedAt",
+                    "unverified"
+                  ],
+                  "properties": {
+                    "folders": {
+                      "type": "integer",
+                      "description": "How many of the searched folders the local search index served; 0 = every folder was searched on the mail server."
+                    },
+                    "syncedAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "nullable": true,
+                      "description": "The oldest `synced_at` among the folders the index served; null when it served none."
+                    },
+                    "unverified": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "folder",
+                          "syncedAt"
+                        ],
+                        "properties": {
+                          "folder": {
+                            "type": "string"
+                          },
+                          "syncedAt": {
+                            "type": "string",
+                            "format": "date-time",
+                            "nullable": true,
+                            "description": "For an indexed folder: the answer covers it up to this date, nothing newer was checked. null: the folder has no index and nothing of it was searched."
+                          },
+                          "accountId": {
+                            "type": "string",
+                            "description": "Scope `accounts` only: the mailbox the folder belongs to."
+                          }
+                        }
+                      },
+                      "description": "The folders the mail server refused during this search — empty when every folder was checked. A caller reading \"no match\" must read this list: the verdict does not cover these folders beyond `syncedAt`. In a stream, each line names only its own folder; the single JSON answer carries the union."
+                    }
+                  },
+                  "description": "Where the answer came from. Present on every response and every streamed line. When `folders` > 0, `fields` also lists `attachments` (attachment names are matched by the index, never returned)."
                 },
                 "complete": {
                   "type": "boolean",
