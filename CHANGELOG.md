@@ -5,6 +5,17 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased] — fork Yumi-Lab — 2026-12-17
+
+### Corrigé
+- **Première page d'un dossier aussi rapide que la deuxième** (`GET /api/messages`). Mesuré en production
+  les 16-17/12/2026 sur une boîte de ~160 000 messages : page 1 en 4,5 s, page 2 en 1,15 s, parce que la page 1
+  attendait un `SEARCH ALL` (rapprochement du cache) et un `SEARCH UNSEEN` (compteur de non-lus) avant de
+  répondre. Les deux sortent du chemin de la réponse : `syncMailboxStats()` (lib/imap.ts) les joue après la
+  réponse, sur sa propre connexion, un seul passage en vol par boîte et dossier. Le compteur et le
+  rapprochement restent exacts. Banc : `scripts/check-list-first-page.mjs` (faux serveur IMAP, données
+  synthétiques).
+
 ## [Unreleased] — fork Yumi-Lab (branche `feat/search-index`) — un index local des en-têtes, par boîte — 2026-12-16
 
 ### Résumé

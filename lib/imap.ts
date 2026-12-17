@@ -257,44 +257,10 @@ export async function listMessages(
       }
     }
 
-    // Reconcile the cache for this folder on the first page: collect every live
-    // UID so ghost rows (message moved/deleted from another client, rule, or
-    // expunge) can be pruned. Without this, `messages_cache` accumulates stale
-    // `is_read = false` rows that pollute the focus list and unread counts.
-    let liveUids: string[] | null = null
-    let unseenCount: number | null = null
-    if (page === 1 && account.id) {
-      try {
-        const all = await client.search({ all: true }, { uid: true })
-        if (Array.isArray(all)) {
-          liveUids = all.map(String)
-        } else if (mailboxSize === 0) {
-          liveUids = []          // genuinely empty mailbox — NOT an empty filtered view
-        }
-        // a non-array result on a non-empty mailbox → leave null, skip pruning
-      } catch {
-        liveUids = null
-      }
-      // Authoritative unread count for this folder — server-side SEARCH UNSEEN,
-      // not bounded by `perPage` like counting messages_cache rows would be.
-      try {
-        if (mailboxSize === 0) {
-          unseenCount = 0
-        } else {
-          const unseen = await client.search({ seen: false }, { uid: true })
-          if (Array.isArray(unseen)) unseenCount = unseen.length
-        }
-      } catch {
-        unseenCount = null
-      }
-    }
-
     // Upsert messages_cache — fire-and-forget, non-bloquant
     // RETURNING xmax: 0 = nouvelle ligne (message jamais vu) → tracker le contact une seule fois
     if (account.id) {
       const accountId = account.id
-      const seenUids = liveUids
-      const unseen = unseenCount
       void (async () => {
         try {
           for (const m of messages) {
@@ -324,40 +290,86 @@ export async function listMessages(
               upsertContact(userId, { name: m.from.name, address: m.from.address }, 'received').catch(() => {})
             }
           }
-
-          // Prune ghost rows for this folder (UID no longer live).
-          if (seenUids !== null) {
-            if (seenUids.length > 0) {
-              await query(
-                `DELETE FROM messages_cache
-                 WHERE account_id = $1 AND folder = $2 AND NOT (uid = ANY($3::varchar[]))`,
-                [accountId, folder, seenUids]
-              )
-            } else {
-              await query(
-                `DELETE FROM messages_cache WHERE account_id = $1 AND folder = $2`,
-                [accountId, folder]
-              )
-            }
-          }
-
-          // Persist the authoritative unread count (SEARCH UNSEEN above).
-          if (unseen !== null) {
-            await query(
-              `INSERT INTO mailbox_stats (account_id, folder, unread_count, synced_at)
-               VALUES ($1, $2, $3, NOW())
-               ON CONFLICT (account_id, folder) DO UPDATE SET
-                 unread_count = EXCLUDED.unread_count, synced_at = NOW()`,
-              [accountId, folder, unseen]
-            )
-          }
         } catch { /* non-bloquant */ }
       })()
+      // The cache reconcile and the unread count walk the WHOLE folder (SEARCH ALL / SEARCH
+      // UNSEEN): off the response path, on their own connection — page 1 answers like page 2.
+      if (page === 1) void syncMailboxStats(account, folder)
     }
 
     return { messages, total }
   } finally {
     await client.logout()
+  }
+}
+
+/** One reconcile in flight per (account, folder): a hammered page 1 must not stack SEARCH ALLs. */
+const syncingMailboxes = new Map<string, Promise<void>>()
+
+/**
+ * Reconcile `messages_cache` for a folder and record its authoritative unread count in
+ * `mailbox_stats`, on a connection of its own. Every live UID is collected so ghost rows
+ * (message moved/deleted from another client, rule, or expunge) can be pruned — without
+ * this the cache accumulates stale `is_read = false` rows that pollute the focus list and
+ * unread counts. The count is a server-side SEARCH UNSEEN, not bounded by a page size the
+ * way counting cached rows would be. Never rejects: a failed pass leaves the previous state.
+ * A second call while a pass is in flight joins that pass instead of opening a connection.
+ */
+export function syncMailboxStats(account: AccountConfig, folder: string): Promise<void> {
+  if (!account.id) return Promise.resolve()
+  const key = `${account.id}\u0000${folder}`
+  let pass = syncingMailboxes.get(key)
+  if (!pass) {
+    pass = runMailboxSync(account, folder).finally(() => syncingMailboxes.delete(key))
+    syncingMailboxes.set(key, pass)
+  }
+  return pass
+}
+
+async function runMailboxSync(account: AccountConfig, folder: string): Promise<void> {
+  try {
+    let liveUids: string[] | null = null
+    let unseenCount: number | null = null
+    const client = await createClient(account)
+    try {
+      const mailbox = await client.mailboxOpen(folder)
+      const mailboxSize = mailbox.exists
+      const all = await client.search({ all: true }, { uid: true })
+      if (Array.isArray(all)) liveUids = all.map(String)
+      else if (mailboxSize === 0) liveUids = []   // genuinely empty mailbox
+      // a non-array result on a non-empty mailbox → leave null, skip pruning
+      if (mailboxSize === 0) {
+        unseenCount = 0
+      } else {
+        const unseen = await client.search({ seen: false }, { uid: true })
+        if (Array.isArray(unseen)) unseenCount = unseen.length
+      }
+    } finally {
+      await client.logout()
+    }
+
+    if (liveUids !== null) {
+      if (liveUids.length > 0) {
+        await query(
+          `DELETE FROM messages_cache
+           WHERE account_id = $1 AND folder = $2 AND NOT (uid = ANY($3::varchar[]))`,
+          [account.id, folder, liveUids]
+        )
+      } else {
+        await query(`DELETE FROM messages_cache WHERE account_id = $1 AND folder = $2`, [account.id, folder])
+      }
+    }
+    if (unseenCount !== null) {
+      await query(
+        `INSERT INTO mailbox_stats (account_id, folder, unread_count, synced_at)
+         VALUES ($1, $2, $3, NOW())
+         ON CONFLICT (account_id, folder) DO UPDATE SET
+           unread_count = EXCLUDED.unread_count, synced_at = NOW()`,
+        [account.id, folder, unseenCount]
+      )
+    }
+  } catch (err) {
+    console.error(`[imap/sync] account ${account.id} / ${folder}:`, err)
   }
 }
 
