@@ -97,7 +97,8 @@ function tokenize(line) {
     let a = ''
     while (i < line.length && !' ()"'.includes(line[i])) { a += line[i]; i += 1 }
     // A bracketed section (`BODY.PEEK[HEADER.FIELDS (a b)]`) is ONE atom: it holds spaces and parentheses.
-    if (a.includes('[') && !a.includes(']')) { const end = line.indexOf(']', i); a += line.slice(i, end + 1); i = end + 1 }
+    // No closing bracket on the line: the atom stays as read (an `end` of -1 would rewind `i` to 0 and loop).
+    if (a.includes('[') && !a.includes(']')) { const end = line.indexOf(']', i); if (end >= 0) { a += line.slice(i, end + 1); i = end + 1 } }
     stack[stack.length - 1].push(a)
   }
   return out

@@ -891,17 +891,6 @@ export interface UnsubscribedEntry {
 }
 
 /**
- * Every mailbox id this user may READ. The RULE itself is not spelled here: it
- * lives once in `lib/accountAccess.ts`, so a share gaining a state or a date is
- * a one-line change. The history route needs the set of ids, nothing more.
- */
-export async function accessibleAccountIds(userId: string): Promise<string[]> {
-  const { listAccessibleAccounts } = await import('./accountAccess')
-  const accounts = await listAccessibleAccounts(userId)
-  return accounts.map(a => a.id)
-}
-
-/**
  * The history of the mailboxes given, newest first. It OUTLIVES the cleaning:
  * the caller passes the ids it may read, so a mailbox that is not accessible
  * can never appear — the filter is the id list, not a flag on the row.

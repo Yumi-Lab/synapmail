@@ -3,6 +3,7 @@ import { authorize } from '@/lib/apiAuth'
 import { withApiLog } from '@/lib/apiLog'
 import { getRulesForUser, createRule, validateConditions } from '@/lib/rules'
 import { getAccessibleAccount } from '@/lib/accountAccess'
+import { reachableAccountIds } from '@/lib/apiKeyAccounts'
 import { query } from '@/lib/db'
 import { validateWebhookActions } from '@/lib/webhooks'
 import { questionSetForAccount } from '@/lib/tagging/userQuestions'
@@ -19,7 +20,10 @@ async function getHandler(req: Request) {
   const accountId = searchParams.get('account')
 
   try {
-    const rules = await getRulesForUser(userId)
+    // The user's rules, kept to the mailboxes THIS CALLER reaches: a key limited to one
+    // mailbox never reads the rules (names, conditions, forward addresses) of another.
+    const reachable = await reachableAccountIds(gate.ctx)
+    const rules = (await getRulesForUser(userId)).filter(r => reachable.has(r.accountId))
     const filtered = accountId ? rules.filter(r => r.accountId === accountId) : rules
     return NextResponse.json({ data: filtered })
   } catch (err) {

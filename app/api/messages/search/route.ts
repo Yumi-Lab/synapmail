@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { authorize } from '@/lib/apiAuth'
-import { query } from '@/lib/db'
-import { getAccessibleAccount, listAccessibleAccounts } from '@/lib/accountAccess'
+import { getAccessibleAccount } from '@/lib/accountAccess'
+import { type Caller, fallbackAccount, listReachableAccounts } from '@/lib/apiKeyAccounts'
 import type { DbEmailAccount } from '@/lib/accounts'
 import type { Message } from '@/types/email'
 import { listFolderPasses, searchMessagesByFolder, searchMessagesIn } from '@/lib/imap'
@@ -207,12 +207,12 @@ async function* sweepAccounts(
 }
 
 /**
- * Les boîtes à balayer, dans l'ordre d'utilité : la boîte active d'abord. La
- * boîte nommée par le client ne sert QU'À ordonner — elle n'ouvre rien par
- * elle-même, seules celles de `listAccessibleAccounts` sont balayées.
+ * The mailboxes to sweep, most useful first: the active one. The mailbox the client
+ * names only ORDERS the sweep — it opens nothing by itself; only those of
+ * `listReachableAccounts` are swept: the user's for a session, the KEY's for a key.
  */
-async function accountsToSweep(userId: string, activeId: string): Promise<DbEmailAccount[]> {
-  const accessible = await listAccessibleAccounts(userId)
+async function accountsToSweep(caller: Caller, activeId: string): Promise<DbEmailAccount[]> {
+  const accessible = await listReachableAccounts(caller)
   const byId = new Map(accessible.map(a => [a.id, a]))
   return orderAccountsForSearch(accessible, activeId)
     .map(id => byId.get(id))
@@ -252,11 +252,9 @@ async function getHandler(req: Request) {
     if (accountParam) {
       account = await getAccessibleAccount(accountParam, authCtx.id, [])
     } else {
-      const rows = await query<DbEmailAccount>(
-        `SELECT * FROM email_accounts WHERE user_id = $1 ORDER BY is_default DESC, created_at ASC LIMIT 1`,
-        [authCtx.id]
-      )
-      account = rows[0] ?? null
+      const fallback = await fallbackAccount(req, authCtx)
+      if ('refused' in fallback) return fallback.refused
+      account = fallback.account
     }
     if (!account) {
       return NextResponse.json({ messages: [], total: 0, fields: SEARCH_FIELDS, error: 'No account configured' })
@@ -269,7 +267,7 @@ async function getHandler(req: Request) {
     // `accumulateSearchStream` — celle que le client utilise déjà pour le flux, donc
     // le même dédoublonnage, le même tri et le même plafond.
     if (scope === SCOPE_ACCOUNTS) {
-      const accounts = await accountsToSweep(authCtx.id, account.id)
+      const accounts = await accountsToSweep(authCtx, account.id)
       const machine = isMachineRequest(req)
       const state = newSweepState()
       const sweep = new AbortController()

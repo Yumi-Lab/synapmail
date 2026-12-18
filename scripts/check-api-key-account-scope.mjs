@@ -21,7 +21,13 @@
  *   3. NAME — the gate (`lib/apiKeyAccounts.ts`) reads `account` OR `accountId`, URL before
  *      body; a route reading only one of them serves a mailbox the gate never checked:
  *      `?accountId=A` on the DEFAULT routes, and `?account=A` + body `accountId: B` on
- *      body routes (`PATCH /api/messages/bulk`, `POST /api/folders`).
+ *      body routes (`PATCH /api/messages/bulk`, `POST /api/folders`). Since K2 the gate
+ *      reads every designation ONCE and refuses a disagreement, so one arm per reader
+ *      shape is enough: URL + body, body `account` + body `accountId`.
+ *
+ * The SWEEP arms assert both sides: the object seeded on A is there, the one on B is not.
+ * The 422 arms pin the house envelope `{ error, code, field, docs }` — `code` is what an
+ * agent branches on, `docs` must reach the section of `docs/API.md` that states the rule.
  *
  * The KEEP arms are the non-regression contract: a human session and a key granted every
  * mailbox keep their results, and a NAMED non-granted mailbox keeps its 403.
@@ -108,6 +114,11 @@ const folderNames = res => new Set((res.json?.data ?? []).map(f => f.path ?? f.n
 const only = (set, id) => set.size === 1 && set.has(id)
 const show = set => JSON.stringify([...set])
 const refused = res => res.status === 403 || res.status === 422
+/** The house 422: a stable code, the offending field, a link that reaches the rule. */
+const refusal = (res, code, field) =>
+  res.status === 422 && res.json?.code === code && res.json?.field === field
+  && typeof res.json?.error === 'string' && /\/api\/docs#mailbox-access$/.test(res.json?.docs ?? '')
+const onlyA = (seen, A, B) => seen.has(A) && !seen.has(B)
 
 const imapA = await startFakeImap({ folders: { INBOX: {}, [FOLDER.A]: {} } })
 const imapB = await startFakeImap({ folders: { INBOX: {}, [FOLDER.B]: {} } })
@@ -133,13 +144,15 @@ try {
   const A = await mailbox('a', imapA, false)
   const B = await mailbox('b', imapB, true)
 
-  // Objects that live on B only — what a key limited to A must never see.
-  await sql(`INSERT INTO email_rules (user_id, account_id, name) VALUES ($1, $2, $3)`, [userId, B, `rule on B ${tag}`])
-  await sql(`INSERT INTO signatures (user_id, account_id, name) VALUES ($1, $2, $3)`, [userId, B, `signature on B ${tag}`])
-  await sql(`INSERT INTO webhooks (user_id, account_id, name, url, secret_encrypted) VALUES ($1, $2, $3, $4, $5)`,
-    [userId, B, `webhook on B ${tag}`, 'https://hook.bench.invalid/b', encrypt('bench-not-a-real-secret')])
-  await sql(`INSERT INTO unsubscriptions (account_id, group_key, method, sender_address) VALUES ($1, $2, 'mailto', $3)`,
-    [B, 'from:news@bench.invalid', 'news@bench.invalid'])
+  // The same objects on both sides: the one on A must show, the one on B must not.
+  for (const [side, id] of [['A', A], ['B', B]]) {
+    await sql(`INSERT INTO email_rules (user_id, account_id, name) VALUES ($1, $2, $3)`, [userId, id, `rule on ${side} ${tag}`])
+    await sql(`INSERT INTO signatures (user_id, account_id, name) VALUES ($1, $2, $3)`, [userId, id, `signature on ${side} ${tag}`])
+    await sql(`INSERT INTO webhooks (user_id, account_id, name, url, secret_encrypted) VALUES ($1, $2, $3, $4, $5)`,
+      [userId, id, `webhook on ${side} ${tag}`, `https://hook.bench.invalid/${side}`, encrypt('bench-not-a-real-secret')])
+    await sql(`INSERT INTO unsubscriptions (account_id, group_key, method, sender_address) VALUES ($1, $2, 'mailto', $3)`,
+      [id, 'from:news@bench.invalid', 'news@bench.invalid'])
+  }
 
   const makeKey = async (name, accountIds) => {
     const raw = `syn_${crypto.randomBytes(24).toString('hex')}`
@@ -153,6 +166,7 @@ try {
   }
   const keyA = await makeKey('A only', [A])
   const keyAll = await makeKey('A and B', [A, B])
+  const keyNone = await makeKey('no mailbox', [])
   const cookie = await login(email, password)
 
   // ── 1. SWEEP: several mailboxes, none named ───────────────────────────────────────────
@@ -166,23 +180,23 @@ try {
 
   res = await call('/api/subscriptions/unsubscribed', { key: keyA })
   let seen = new Set((res.json?.data ?? []).map(e => e.accountId))
-  check('SWEEP GET /api/subscriptions/unsubscribed without account: no entry of mailbox B',
-    res.status === 200 && !seen.has(B), `status ${res.status}, mailboxes ${show(seen)}`)
+  check('SWEEP GET /api/subscriptions/unsubscribed without account: the entry of A, none of B',
+    res.status === 200 && onlyA(seen, A, B), `status ${res.status}, mailboxes ${show(seen)}`)
 
   res = await call('/api/rules', { key: keyA })
   seen = new Set((res.json?.data ?? []).map(r => r.accountId))
-  check('SWEEP GET /api/rules without account: no rule of mailbox B',
-    res.status === 200 && !seen.has(B), `status ${res.status}, mailboxes ${show(seen)}`)
+  check('SWEEP GET /api/rules without account: the rule of A, none of B',
+    res.status === 200 && onlyA(seen, A, B), `status ${res.status}, mailboxes ${show(seen)}`)
 
   res = await call('/api/signatures', { key: keyA })
   seen = new Set((res.json?.data ?? []).map(s => s.accountId))
-  check('SWEEP GET /api/signatures: no signature bound to mailbox B',
-    res.status === 200 && !seen.has(B), `status ${res.status}, mailboxes ${show(seen)}`)
+  check('SWEEP GET /api/signatures: the signature bound to A, none bound to B',
+    res.status === 200 && onlyA(seen, A, B), `status ${res.status}, mailboxes ${show(seen)}`)
 
   res = await call('/api/webhooks', { key: keyA })
   seen = new Set((res.json?.data ?? []).map(w => w.accountId))
-  check('SWEEP GET /api/webhooks without account: no webhook of mailbox B',
-    res.status === 200 && !seen.has(B), `status ${res.status}, mailboxes ${show(seen)}`)
+  check('SWEEP GET /api/webhooks without account: the webhook of A, none of B',
+    res.status === 200 && onlyA(seen, A, B), `status ${res.status}, mailboxes ${show(seen)}`)
 
   // ── 2. DEFAULT: no mailbox named, the route falls back to the user's default (B) ────
   res = await call('/api/messages', { key: keyA })
@@ -218,6 +232,34 @@ try {
   res = await call(`/api/folders?account=${A}`, { method: 'POST', key: keyA, body: { accountId: B, name: `scopebench-${tag}` } })
   check('NAME POST /api/folders ?account=A + body accountId=B: refused, no folder created on B',
     refused(res) && !imapB.folders[`scopebench-${tag}`], `status ${res.status} — ${res.text.slice(0, 120)}`)
+
+  // The house envelope, once per code. `unknown_account_param` names the URL key to drop,
+  // `account_conflict` names the designation that disagrees with the first one read.
+  res = await call(`/api/folders?accountId=${A}`, { key: keyA })
+  check('422 ?accountId= is refused as unknown_account_param naming field accountId, docs reaching #mailbox-access',
+    refusal(res, 'unknown_account_param', 'accountId'), `status ${res.status} — ${res.text.slice(0, 200)}`)
+
+  res = await call(`/api/folders?account=${A}`, { method: 'POST', key: keyA, body: { accountId: B, name: `scopebench-${tag}` } })
+  check('422 URL account=A + body accountId=B is refused as account_conflict naming field body.accountId',
+    refusal(res, 'account_conflict', 'body.accountId'), `status ${res.status} — ${res.text.slice(0, 200)}`)
+
+  // Body-only reader shape: a route reading `accountId` (folders) or `account`
+  // (subscriptions) — the gate read `account` first, so the other name slipped past it.
+  res = await call('/api/folders', { method: 'POST', key: keyA, body: { account: A, accountId: B, name: `scopebench2-${tag}` } })
+  check('NAME POST /api/folders body account=A + accountId=B: refused as account_conflict, no folder created on B',
+    refusal(res, 'account_conflict', 'body.accountId') && !imapB.folders[`scopebench2-${tag}`], `status ${res.status} — ${res.text.slice(0, 200)}`)
+
+  // A second body reader, stored in Postgres rather than on IMAP: the same gate, the same refusal.
+  res = await call(`/api/rules?account=${A}`, { method: 'POST', key: keyA,
+    body: { accountId: B, name: `scopebench ${tag}`, conditions: [{ field: 'subject', operator: 'contains', value: 'x' }], actions: [{ type: 'mark_read' }] } })
+  const rulesOnB = await sql(`SELECT 1 FROM email_rules WHERE account_id = $1 AND name = $2`, [B, `scopebench ${tag}`])
+  check('NAME POST /api/rules ?account=A + body accountId=B: refused as account_conflict, no rule created on B',
+    refusal(res, 'account_conflict', 'body.accountId') && rulesOnB.length === 0, `status ${res.status}, rules on B ${rulesOnB.length} — ${res.text.slice(0, 160)}`)
+
+  // A key granted NO mailbox and naming none: refused, never served someone else's default.
+  res = await call('/api/folders', { key: keyNone })
+  check('422 key reaching no mailbox, no account named: refused as account_required naming field account',
+    refusal(res, 'account_required', 'account'), `status ${res.status} — ${res.text.slice(0, 200)}`)
 
   // ── KEEP: what must NOT change ─────────────────────────────────────────────────────────
   res = await call(`/api/messages/search?account=${A}&q=scopebench&scope=accounts`, { cookie })

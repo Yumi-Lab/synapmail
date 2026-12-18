@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server'
 import { authorize } from '@/lib/apiAuth'
 import { getAccessibleAccount } from '@/lib/accountAccess'
 import { guardApiPayload, isMachineRequest } from '@/lib/promptGuard'
-import { accessibleAccountIds, listUnsubscribed } from '@/lib/subscriptions'
+import { reachableAccountIds } from '@/lib/apiKeyAccounts'
+import { listUnsubscribed } from '@/lib/subscriptions'
 import { withApiLog } from '@/lib/apiLog'
 
 export const dynamic = 'force-dynamic'
@@ -22,7 +23,7 @@ async function getHandler(req: Request) {
   const accountId = new URL(req.url).searchParams.get('account')
 
   // Named mailbox: the same single-account check every other route uses.
-  // No mailbox named: every one this user may read, and nothing else.
+  // No mailbox named: every one this CALLER may read — the key's, not the user's.
   let accountIds: string[]
   let guarded: boolean
   if (accountId) {
@@ -31,7 +32,7 @@ async function getHandler(req: Request) {
     accountIds = [account.id]
     guarded = account.prompt_guard
   } else {
-    accountIds = await accessibleAccountIds(authCtx.id)
+    accountIds = Array.from(await reachableAccountIds(authCtx))
     // Across mailboxes the strictest setting wins: one guarded mailbox in the
     // set is enough for the whole answer to travel guarded.
     guarded = await anyGuarded(accountIds)
