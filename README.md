@@ -97,7 +97,7 @@
 - **Full i18n** — English and French built-in, easy to extend
 - **Admin panel** — User management (create, role toggle, delete)
 - **Instance identity** — An admin sets the browser-tab name and favicon for the whole instance (login page included) from `/admin/users`; icons are accepted on their magic bytes (PNG, ICO, JPEG, WebP — SVG refused), 256 KiB max, and either half resets to the shipped default
-- **Microsoft OAuth2** — Connect Outlook/Live/Hotmail via XOAUTH2 (no password stored)
+- **Microsoft and Google OAuth2** — Connect Outlook/Live/Hotmail, or Gmail with a "Sign in with Google" button in the add-account wizard, via XOAUTH2 (no password stored); each button appears only when the instance holds that provider's client credentials
 - **No third-party fonts or trackers** — system font stack only, no external font/CDN dependency; all preferences and drafts persisted server-side (no `localStorage` for app state)
 
 ---
@@ -219,6 +219,8 @@ After setup, set `REGISTRATION_ENABLED=false` in `.env` and restart to prevent n
 | `POSTGRES_PASSWORD` | Yes | Password for the PostgreSQL container (must match `DATABASE_URL`) |
 | `REGISTRATION_ENABLED` | No | `true` to allow new registrations (default: `true`) |
 | `IP_GEOLOCATION_ENABLED` | No | `true` to look up the city/country of API-key caller IPs via `ip-api.com` (default: `true`); set `false` to send nothing outbound |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | No | OAuth client of a Google Cloud project (redirect URI `<NEXT_PUBLIC_APP_URL>/api/oauth/google/callback`). Both set → "Sign in with Google" is offered on the Gmail provider of the wizard; otherwise hidden, and `GET /api/oauth/google` answers 404 |
+| `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` | No | Azure app registration for personal accounts (redirect URI `<NEXT_PUBLIC_APP_URL>/api/oauth/microsoft/callback`). Both set → the "Microsoft / Outlook" button is offered; otherwise hidden |
 
 ---
 

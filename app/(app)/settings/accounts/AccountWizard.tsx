@@ -2,13 +2,15 @@
 
 import { useState } from 'react'
 import { useTranslations } from 'next-intl'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { PasswordInput } from '@/components/ui/PasswordInput'
 import { Label } from '@/components/ui/label'
 import { ArrowLeft, Wifi, Info } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { TEST_FAILURE, normalizeAppPassword } from '@/lib/accountTest'
+import { oauthStartPath, type OAuthProvider } from '@/lib/oauthProviders'
+import { useOAuthProviders } from '@/components/providers'
 
 // ── Vrais logos brand SVG ────────────────────────────────────────────────────
 
@@ -20,6 +22,15 @@ function GmailLogo() {
       <polygon fill="#e53935" points="35,11.2 24,19.45 13,11.2 12,17 13,23.7 24,31.95 35,23.7 36,17"/>
       <path fill="#c62828" d="M3,12.298V16.2l10,7.5V11.2L9.876,8.859C9.132,8.301,8.228,8,7.298,8h0 C4.924,8,3,9.924,3,12.298z"/>
       <path fill="#fbc02d" d="M45,12.298V16.2l-10,7.5V11.2l3.124-2.341C38.868,8.301,39.772,8,40.702,8h0 C43.076,8,45,9.924,45,12.298z"/>
+    </svg>
+  )
+}
+
+/** Google's "G", in the current text colour: the one local asset of the sign-in button. */
+function GoogleMark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 48 48" className={className} aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <path fill="currentColor" d="M43.611 20.083H42V20H24v8h11.303c-1.649 4.657-6.08 8-11.303 8-6.627 0-12-5.373-12-12s5.373-12 12-12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 12.955 4 4 12.955 4 24s8.955 20 20 20 20-8.955 20-20c0-1.341-.138-2.65-.389-3.917z"/>
     </svg>
   )
 }
@@ -121,6 +132,8 @@ interface ProviderConfig {
   /** Numbered guidance shown instead of the bare `hintLink`; a step with an `href` renders as a link. */
   steps?: ProviderLink[]
   requiresAppPassword?: boolean; needsManualServers?: boolean
+  /** An official OAuth sign-in, offered above the password form when the instance holds that provider's credentials. */
+  oauth?: OAuthProvider; OAuthMark?: React.ComponentType<{ className?: string }>
   Logo: React.ComponentType
   hoverClass: string
 }
@@ -136,6 +149,7 @@ const PROVIDERS: Record<ProviderKey, ProviderConfig> = {
     imapHost: 'imap.gmail.com', imapPort: 993, imapSecure: true,
     smtpHost: 'smtp.gmail.com', smtpPort: 587, smtpSecure: false,
     requiresAppPassword: true,
+    oauth: 'google', OAuthMark: GoogleMark,
     hint: 'providerHint.gmail',
     hintLink: GMAIL_APP_PASSWORD_LINK,
     steps: [
@@ -242,6 +256,7 @@ interface Props {
 
 export function AccountWizard({ onSave, onCancel, saving }: Props) {
   const t = useTranslations('settings.accounts')
+  const oauthProviders = useOAuthProviders()
   const [step, setStep] = useState<'provider' | 'credentials' | 'advanced'>('provider')
   const [provider, setProvider] = useState<ProviderKey | null>(null)
   const [email, setEmail] = useState('')
@@ -400,6 +415,18 @@ export function AccountWizard({ onSave, onCancel, saving }: Props) {
           title={selectedProvider.name}
           sub={`${selectedProvider.imapHost} · port ${selectedProvider.imapPort} · SSL/TLS`}
         />
+
+        {selectedProvider.oauth && selectedProvider.OAuthMark && oauthProviders.includes(selectedProvider.oauth) && (
+          <div className="space-y-2">
+            {/* A plain link: the route answers with a redirect to the provider's consent page.
+                Nothing of the provider is loaded here — the mark is a local SVG. */}
+            <a href={oauthStartPath(selectedProvider.oauth)} className={cn(buttonVariants({ variant: 'outline', size: 'lg' }), 'w-full gap-2')}>
+              <selectedProvider.OAuthMark className="w-4 h-4" />
+              {t(`oauthSignIn.${selectedProvider.oauth}`)}
+            </a>
+            <p className="text-xs text-center text-muted-foreground">{t('oauthOrAppPassword')}</p>
+          </div>
+        )}
 
         {selectedProvider.hint && (
           <div className="flex gap-3 p-4 rounded-xl bg-amber-500/10 border border-amber-500/20">

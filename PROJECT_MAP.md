@@ -278,7 +278,9 @@ Quick navigation reference for every file and feature.
 │   ├── email-iframe.ts              ← buildIframeHtml() + hardenIframeLinks() — partagé ReadingPane/ThreadPane
 │   ├── html.ts                      ← htmlToText() + wrapHtmlDocument() — partagé SMTP/IA
 │   ├── imap.ts                      ← imapflow wrapper (list, get, delete, move, flags, bulk, attachments)
-│   ├── msOAuth.ts                   ← Microsoft OAuth2 token refresh
+│   ├── oauth.ts                     ← OAuth2 provider table + shared token refresh (imap + smtp)
+│   ├── msOAuth.ts                   ← Microsoft entry of that table
+│   ├── googleOAuth.ts               ← Google entry of that table
 │   ├── pgp/
 │   │   ├── crypto.ts                ← openpgp.js wrapper — dynamic import, keygen/encrypt/decrypt/detect (no server-side import anywhere)
 │   │   ├── keystore.ts              ← Browser IndexedDB — the private key never leaves this store

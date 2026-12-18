@@ -1,4 +1,5 @@
 import type { DenialReason } from '@/lib/apiLog'
+import type { OAuthProvider } from '@/lib/oauthProviders'
 
 export interface EmailAccount {
   id: string
@@ -13,7 +14,7 @@ export interface EmailAccount {
   smtpSecure: boolean
   username: string
   isDefault: boolean
-  oauthProvider?: 'google' | 'microsoft' | null
+  oauthProvider?: OAuthProvider | null
   /** Prompt-injection guard for this mailbox (default on) — see lib/promptGuard.ts. */
   promptGuard: boolean
   /** Badge colour chosen by the owner, `null` = automatic colour by rank — see lib/accountColor.ts. */

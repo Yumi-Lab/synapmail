@@ -361,6 +361,14 @@
           "paste": "Paste the 16 letters here (spaces are removed)"
         }
       },
+      "oauthSignIn": {
+        "google": "Sign in with Google"
+      },
+      "oauthOrAppPassword": "Or, with an application password:",
+      "oauthConnected": {
+        "microsoft": "Microsoft account connected.",
+        "google": "Google account connected."
+      },
       "secure": "Use SSL/TLS",
       "test": "Test connection",
       "testSuccess": "Connection successful",

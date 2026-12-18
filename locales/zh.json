@@ -361,6 +361,14 @@
           "paste": "将 16 个字母粘贴到此处（空格会自动去除）"
         }
       },
+      "oauthSignIn": {
+        "google": "使用 Google 登录"
+      },
+      "oauthOrAppPassword": "或使用应用专用密码：",
+      "oauthConnected": {
+        "microsoft": "Microsoft 账户已连接。",
+        "google": "Google 账户已连接。"
+      },
       "secure": "使用 SSL/TLS",
       "test": "测试连接",
       "testSuccess": "连接成功",

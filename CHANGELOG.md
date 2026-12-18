@@ -8,6 +8,19 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased] — fork Yumi-Lab — 2026-12-18
 
 ### Added
+- **Assistant « Ajouter un compte » : bouton « Se connecter avec Google » (OAuth2 officiel)** (`lib/oauth.ts`,
+  `lib/googleOAuth.ts`, `lib/msOAuth.ts`, `lib/oauthFlow.ts`, `lib/oauthProviders.ts`, `app/api/oauth/google/*`,
+  `app/(app)/settings/accounts/AccountWizard.tsx`, `components/providers.tsx`, locales en / fr / zh). Sur le fournisseur
+  Gmail, au-dessus du guidage en 3 étapes (qui reste le repli), un bouton envoie vers la page de consentement Google
+  (`accounts.google.com/o/oauth2/v2/auth`, `access_type=offline` + `prompt=consent`, portée `https://mail.google.com/`) ;
+  le retour crée la boîte `imap.gmail.com:993` / `smtp.gmail.com:465` avec `oauth_provider='google'`, comme Microsoft.
+  Interrupteur `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (`.env.example`, README) : sans les deux, le bouton n'est pas
+  affiché et `GET /api/oauth/google` répond `404 { error, code: 'oauth_provider_not_configured', docs }` en nommant les
+  variables. Le client sait ce qui est configuré par la même voie que le nom de l'instance (`configuredOAuthProviders()`
+  posé par la racine dans le contexte `Providers`) ; le bouton Microsoft de la liste des comptes lit désormais la même
+  liste. Aucun script, police ou image Google chargé : le « G » est un SVG monochrome local, seule la redirection au clic
+  va chez Google. Banc `scripts/check-oauth-providers.mjs` (faux `fetch`, aucun réseau) : paramètres exacts des deux URL
+  de consentement, aiguillage du renouvellement, interrupteur, refus 404 et redirection avec cookie d'état.
 - **Assistant « Ajouter un compte » : guidage Gmail en 3 étapes** (`app/(app)/settings/accounts/AccountWizard.tsx`,
   `lib/accountTest.ts`, locales en / fr / zh). Constat : un utilisateur normal ne pouvait pas ajouter une boîte Gmail —
   Google refuse le mot de passe du compte à tout logiciel tiers, et le mot de passe d'application exige la validation
@@ -22,6 +35,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   écrite qu'une fois.
 
 ### Fixed
+- **Jeton OAuth renouvelé chez le bon fournisseur** (`lib/oauth.ts`, `lib/imap.ts`, `lib/smtp.ts`). `imap.ts` et `smtp.ts`
+  renouvelaient chacun le jeton par le point de terminaison Microsoft quel que soit `oauth_provider` : une boîte Google
+  aurait cessé de fonctionner après une heure. Une seule fonction `freshAccessToken()` (table `fournisseur → fiche`)
+  remplace les deux copies et interroge le point de terminaison de la boîte.
 - **Test d'une boîte : « mot de passe d'application requis » au lieu de « connexion refusée »**
   (`lib/accountTest.ts`, `lib/accountProbe.ts`, `app/(app)/settings/accounts/AccountWizard.tsx`, locales).
   Mesuré le 18/12/2026 sur une vraie boîte Gmail ajoutée avec le mot de passe du compte : l'assistant affichait
