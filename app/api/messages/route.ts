@@ -22,7 +22,7 @@ async function getHandler(req: Request) {
   const { searchParams } = new URL(req.url)
   const accountParam = searchParams.get('account')
   const refused = refuseUnknownParam(req, 'messages', MESSAGES_PARAMS)
-    ?? refuseInvalidAccount(req, 'messages', accountParam)
+    ?? refuseInvalidAccount(req, accountParam)
     ?? refuseInvalidPositiveInt(req, 'messages', 'page', searchParams.get('page'))
     ?? refuseInvalidPositiveInt(req, 'messages', 'perPage', searchParams.get('perPage'))
   if (refused) return refused

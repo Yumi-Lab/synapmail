@@ -3,7 +3,7 @@ import { auth } from '@/lib/auth'
 import { query } from '@/lib/db'
 import { appOrigin } from '@/lib/appOrigin'
 import { API_DOC_PATH } from '@/lib/apiDocs'
-import { UUID_RE } from '@/lib/apiInput'
+import { isUuid } from '@/lib/ged/documents'
 import { getSearchIndexStatus, setSearchIndexEnabled } from '@/lib/searchIndex'
 import { TRIGRAM_EXTENSION } from '@/lib/searchIndexFields'
 
@@ -44,7 +44,7 @@ async function ownedAccount(accountId: string, userId: string): Promise<boolean>
 export async function GET(req: Request, { params }: { params: { id: string } }) {
   const session = await auth()
   if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!UUID_RE.test(params.id)) return invalidId(req)
+  if (!isUuid(params.id)) return invalidId(req)
   if (!(await ownedAccount(params.id, session.user.id))) {
     return NextResponse.json({ error: 'Account not found' }, { status: 404 })
   }
@@ -58,7 +58,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 export async function PUT(req: Request, { params }: { params: { id: string } }) {
   const session = await auth()
   if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!UUID_RE.test(params.id)) return invalidId(req)
+  if (!isUuid(params.id)) return invalidId(req)
   if (!(await ownedAccount(params.id, session.user.id))) {
     return NextResponse.json({ error: 'Account not found' }, { status: 404 })
   }

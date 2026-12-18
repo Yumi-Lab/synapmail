@@ -242,7 +242,7 @@ async function getHandler(req: Request) {
   const folder = folderParam ?? DEFAULT_FOLDER
   const accountParam = searchParams.get('account')
   const scope = readScope(searchParams.get(SCOPE_PARAM))
-  const refused = refuseUnknownParam(req, 'search', SEARCH_PARAMS) ?? refuseInvalidAccount(req, 'search', accountParam)
+  const refused = refuseUnknownParam(req, 'search', SEARCH_PARAMS) ?? refuseInvalidAccount(req, accountParam)
   if (refused) return refused
 
   // Une requête n'a de sens que par ses TERMES : « a b » n'en porte aucun d'assez

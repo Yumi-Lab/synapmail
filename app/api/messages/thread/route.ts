@@ -34,7 +34,7 @@ async function getHandler(req: Request) {
   const folderParam = searchParams.get('folder')
   const folder = folderParam ?? DEFAULT_FOLDER
   const accountParam = searchParams.get('account')
-  const refused = refuseUnknownParam(req, 'thread', THREAD_PARAMS) ?? refuseInvalidAccount(req, 'thread', accountParam)
+  const refused = refuseUnknownParam(req, 'thread', THREAD_PARAMS) ?? refuseInvalidAccount(req, accountParam)
   if (refused) return refused
 
   if (!rawSubject) {

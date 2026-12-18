@@ -46,7 +46,7 @@ export const URL_ACCOUNT_PARAM = ACCOUNT_PARAM_KEYS[0]
 export const MAILBOX_ACCESS_ANCHOR = '#mailbox-access'
 
 /** The stable codes of a refused mailbox designation; `docs/API.md` lists each one. */
-export type AccountInputCode = 'unknown_account_param' | 'account_conflict' | 'account_required'
+export type AccountInputCode = 'unknown_account_param' | 'account_conflict' | 'account_required' | 'invalid_id'
 export type AccountInputRefusal = { code: AccountInputCode; field: string; message: string }
 
 /**
@@ -65,6 +65,18 @@ export function refuseAccountInput(req: Request, { code, field, message }: Accou
  */
 export const unknownAccountParam = (key: string): AccountInputRefusal =>
   ({ code: 'unknown_account_param', field: key, message: `unknown URL parameter ${key}: name the mailbox with ${URL_ACCOUNT_PARAM}` })
+
+/** A value echoed back in a message is bounded: the caller sent it, the log line should not carry a novel. */
+export const quote = (value: string) => `\`${value.length > 80 ? `${value.slice(0, 77)}...` : value}\``
+
+/**
+ * A mailbox designation that is not a UUID (an e-mail address, `None`). Refused HERE,
+ * before any SQL: the gate used to hand the raw value to `keyReachesAccount`, and
+ * Postgres answered `invalid input syntax for type uuid` — a 500 for a key where a
+ * session got the route's 422 (measured on staging, 2026-12-18). ONE refusal for both.
+ */
+export const invalidAccountId = (field: string, value: string): AccountInputRefusal =>
+  ({ code: 'invalid_id', field, message: `${field} must be a mailbox UUID, got ${quote(value)}` })
 
 /** Who is asking: a user, speaking through a key (`apiKeyId`) or a session (`null`). */
 export type Caller = { id: string; apiKeyId: string | null }
@@ -174,6 +186,10 @@ export async function accountIdFromRequest(req: Request): Promise<{ accountId: s
       /* an unreadable body names no mailbox; the route itself will say it is invalid */
     }
   }
+
+  // Shape before agreement: a value that is not a UUID reaches no query, under any name.
+  const malformed = named.find(([, id]) => !isUuid(id))
+  if (malformed) return { refused: invalidAccountId(malformed[0], malformed[1]) }
 
   const first = named[0]
   const other = first && named.find(([, id]) => id !== first[1])

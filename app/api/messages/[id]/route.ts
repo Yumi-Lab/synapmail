@@ -21,7 +21,7 @@ type AccountRow = {
 function refusedInput(req: Request, anchor: DocAnchor, uid: string) {
   return refuseUnknownParam(req, anchor, MESSAGE_PARAMS)
     ?? refuseInvalidUid(req, anchor, uid)
-    ?? refuseInvalidAccount(req, anchor, new URL(req.url).searchParams.get('account'))
+    ?? refuseInvalidAccount(req, new URL(req.url).searchParams.get('account'))
 }
 
 function accountConfig(account: AccountRow) {

@@ -12,9 +12,15 @@
  *
  *   A. per route: a non-UUID `account`, a non-numeric uid, an unknown parameter,
  *      a non-integer page → `422 { error, code, field, docs }`, the message names
- *      the value and the accepted shape, `accountId` gets the gate's own refusal
- *      (`unknown_account_param`, link `#mailbox-access` — one code for a key or a
- *      session), no database nor IMAP call was made;
+ *      the value and the accepted shape, `accountId` and a non-UUID mailbox get the
+ *      gate's own refusals (`unknown_account_param`, `invalid_id`, link
+ *      `#mailbox-access` — one code for a key or a session), no database nor IMAP
+ *      call was made;
+ *   D. the GATE itself (`accountIdFromRequest`, what a key's request crosses before
+ *      the route): a non-UUID mailbox in the URL, the body or the path is refused
+ *      with the SAME `invalid_id` the route raises, before any SQL — measured on
+ *      staging before this: a key got `500 invalid input syntax for type uuid`
+ *      where a session got the route's 422;
  *   B. the web client is never refused: every URL shape the client builds
  *      (audited in PROGRESS.md, cited by file) replays against the handlers
  *      without a 422, and the cited source still builds exactly those parameters —
@@ -121,7 +127,7 @@ const expectRefusal = (label, r, { code, field, anchor, mentions = [] }) => {
 
 const BAD_ID = 'someone@example.invalid'
 expectRefusal('GET /api/messages, e-mail as account', await call(messages.GET, `/api/messages?account=${encodeURIComponent(BAD_ID)}`),
-  { code: 'invalid_id', field: 'account', anchor: 'messages', mentions: [BAD_ID, 'UUID'] })
+  { code: 'invalid_id', field: 'account', anchor: 'mailboxAccess', mentions: [BAD_ID, 'UUID'] })
 expectRefusal('GET /api/messages, accountId instead of account', await call(messages.GET, `/api/messages?accountId=${UUID}`),
   { code: 'unknown_account_param', field: 'accountId', anchor: 'mailboxAccess', mentions: ['accountId', 'name the mailbox with account'] })
 expectRefusal('GET /api/messages, unknown parameter', await call(messages.GET, `/api/messages?account=${UUID}&mailbox=INBOX`),
@@ -137,17 +143,17 @@ expectRefusal('PATCH /api/messages/None', await call(message.PATCH, `/api/messag
 expectRefusal('DELETE /api/messages/None', await call(message.DELETE, `/api/messages/None?account=${UUID}`, { method: 'DELETE', params: { id: 'None' } }),
   { code: 'invalid_uid', field: 'id', anchor: 'messageDelete' })
 expectRefusal('GET /api/messages/12, e-mail as account', await call(message.GET, `/api/messages/12?account=${BAD_ID}`, { params: { id: '12' } }),
-  { code: 'invalid_id', field: 'account', anchor: 'message' })
+  { code: 'invalid_id', field: 'account', anchor: 'mailboxAccess' })
 expectRefusal('GET /api/messages/12/attachment/0, uid 12abc', await call(attachment.GET, `/api/messages/12abc/attachment/0?account=${UUID}`, { params: { id: '12abc', partId: '0' } }),
   { code: 'invalid_uid', field: 'id', anchor: 'attachment' })
 expectRefusal('GET /api/messages/search, accountId', await call(search.GET, `/api/messages/search?q=invoice&accountId=${UUID}`),
   { code: 'unknown_account_param', field: 'accountId', anchor: 'mailboxAccess', mentions: ['name the mailbox with account'] })
 expectRefusal('GET /api/messages/search, e-mail as account', await call(search.GET, `/api/messages/search?q=invoice&account=${BAD_ID}`),
-  { code: 'invalid_id', field: 'account', anchor: 'search' })
+  { code: 'invalid_id', field: 'account', anchor: 'mailboxAccess' })
 expectRefusal('GET /api/messages/thread, unknown parameter', await call(thread.GET, `/api/messages/thread?subject=hello&account=${UUID}&page=2`),
   { code: 'unknown_param', field: 'page', anchor: 'thread' })
 expectRefusal('GET /api/folders, e-mail as account', await call(folders.GET, `/api/folders?account=${BAD_ID}`),
-  { code: 'invalid_id', field: 'account', anchor: 'folders' })
+  { code: 'invalid_id', field: 'account', anchor: 'mailboxAccess' })
 expectRefusal('GET /api/folders, accountId', await call(folders.GET, `/api/folders?accountId=${UUID}`),
   { code: 'unknown_account_param', field: 'accountId', anchor: 'mailboxAccess', mentions: ['name the mailbox with account'] })
 
@@ -193,6 +199,36 @@ await notRefused('web message DELETE', await call(message.DELETE, `/api/messages
 await notRefused('web attachment inline', await call(attachment.GET, `/api/messages/4242/attachment/1?account=${UUID}&folder=INBOX&inline=true`, { params: { id: '4242', partId: '1' } }))
 await notRefused('web folders', await call(folders.GET, `/api/folders?account=${UUID}`))
 await notRefused('web folders, no account', await call(folders.GET, '/api/folders'))
+
+// ---- D. the gate refuses a malformed mailbox before any SQL, like the route ---------------
+const gate = await import(pathToFileURL(join(ROOT, 'lib/apiKeyAccounts.ts')).href)
+const gateRefusal = async (label, req, { field, mentions = [] }) => {
+  calls.length = 0
+  const out = await gate.accountIdFromRequest(req)
+  const refused = 'refused' in out ? out.refused : null
+  check(`gate, ${label}: refused invalid_id on ${field}`, refused?.code === 'invalid_id' && refused?.field === field, `got ${JSON.stringify(out)}`)
+  for (const m of mentions) check(`gate, ${label}: message names ${m}`, String(refused?.message ?? '').includes(m), `got ${JSON.stringify(refused?.message)}`)
+  check(`gate, ${label}: no SQL ran with the unvalidated value`, calls.length === 0, `calls: ${calls.join(', ')}`)
+  const res = refused ? gate.refuseAccountInput(req, refused) : null
+  const body = res ? await res.json() : {}
+  check(`gate, ${label}: 422 with docs ${ORIGIN}/api/docs${DOC_ANCHORS.mailboxAccess}`,
+    res?.status === 422 && body.docs === `${ORIGIN}/api/docs${DOC_ANCHORS.mailboxAccess}`, `got ${res?.status} ${JSON.stringify(body)}`)
+  return body
+}
+const gateHeaders = { 'x-forwarded-host': 'bench.invalid', 'x-forwarded-proto': 'https' }
+const viaGate = await gateRefusal('e-mail as ?account=', new Request(`http://127.0.0.1/api/messages?account=${encodeURIComponent(BAD_ID)}`, { headers: gateHeaders }),
+  { field: 'account', mentions: [BAD_ID, 'UUID'] })
+const viaRoute = (await call(messages.GET, `/api/messages?account=${encodeURIComponent(BAD_ID)}`)).body
+check('gate and route refuse the same way (code, field, message, docs)',
+  JSON.stringify(viaGate) === JSON.stringify(viaRoute), `gate ${JSON.stringify(viaGate)}\n       route ${JSON.stringify(viaRoute)}`)
+await gateRefusal('e-mail as body.accountId', new Request('http://127.0.0.1/api/messages/bulk', {
+  method: 'PATCH', headers: { ...gateHeaders, 'content-type': 'application/json' }, body: JSON.stringify({ accountId: BAD_ID, uids: ['1'] }),
+}), { field: 'body.accountId', mentions: [BAD_ID] })
+await gateRefusal('`None` as /api/accounts/<id>', new Request('http://127.0.0.1/api/accounts/None', { method: 'PATCH', headers: gateHeaders }),
+  { field: 'path', mentions: ['`None`'] })
+calls.length = 0
+const wellFormed = await gate.accountIdFromRequest(new Request(`http://127.0.0.1/api/messages?account=${UUID}`, { headers: gateHeaders }))
+check('gate, a UUID passes as the mailbox', 'accountId' in wellFormed && wellFormed.accountId === UUID, JSON.stringify(wellFormed))
 
 // ---- C. the links land, the codes are documented -------------------------------------------
 const doc = readFileSync(join(ROOT, 'docs/API.md'), 'utf8')

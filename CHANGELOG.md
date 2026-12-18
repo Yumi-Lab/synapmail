@@ -67,6 +67,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased] — fork Yumi-Lab — 2026-12-17
 
 ### Fixed
+- **Une boîte mal formée passée à une CLÉ rendait 500 au lieu de 422** (`lib/apiKeyAccounts.ts` →
+  `accountIdFromRequest`). Mesuré sur le staging le 18/12/2026 : `GET /api/messages?account=someone@example.invalid`
+  avec une clé Bearer → 500, corps vide, journal « invalid input syntax for type uuid » ; la même requête en session
+  rendait bien 422 `invalid_id`. Cause : la barrière (« la clé atteint-elle cette boîte ? ») envoyait la valeur brute
+  à Postgres AVANT que la route ne la valide. Désormais la barrière vérifie la forme de CHAQUE désignation de boîte
+  (`?account=`, `body.accountId`, `/api/accounts/<id>`) avant toute requête SQL et refuse en **422** `invalid_id`
+  avec le `field` fautif, le même code, le même message et le même lien (`#mailbox-access`) que la route en session :
+  une seule fonction (`invalidAccountId`), appelée des deux côtés. Le contrôle de forme est l'exact 8-4-4-4-12
+  (`isUuid`, lib/ged/documents.ts), partout. Banc : `scripts/check-api-refusals.mjs` bras D (barrière réelle, base
+  stubbée) — rouge avant (la barrière rendait la valeur brute comme id de boîte), vert après.
 - **Index de recherche : un caractère NUL (U+0000) dans un en-tête bloquait la boîte** (`lib/searchIndexer.ts`).
   Mesuré en production sur 38 boîtes indexées : 2 restaient figées, `last_error` = « unsupported Unicode
   escape sequence ». Un nom, une adresse, un objet ou un nom de pièce jointe portant U+0000 faisait refuser

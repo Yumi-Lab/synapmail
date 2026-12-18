@@ -16,11 +16,9 @@
 import { NextResponse } from 'next/server'
 import { API_DOC_PATH } from './apiDocs'
 import { appOrigin } from './appOrigin'
-import { ACCOUNT_PARAM_KEYS, MAILBOX_ACCESS_ANCHOR, URL_ACCOUNT_PARAM, refuseAccountInput, unknownAccountParam } from './apiKeyAccounts'
+import { ACCOUNT_PARAM_KEYS, MAILBOX_ACCESS_ANCHOR, URL_ACCOUNT_PARAM, invalidAccountId, quote, refuseAccountInput, unknownAccountParam } from './apiKeyAccounts'
+import { isUuid } from './ged/documents'
 import { SCOPE_PARAM, SEARCH_PARAM, STREAM_PARAM } from './search'
-
-/** Postgres refuses anything else against a uuid column — with a 500, unless caught here first. */
-export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** An IMAP uid is a positive 32-bit integer; the mail server fails the command on anything else. */
 export const UID_RE = /^[1-9]\d{0,9}$/
@@ -28,7 +26,7 @@ export const UID_RE = /^[1-9]\d{0,9}$/
 export const ACCOUNT_PARAM = URL_ACCOUNT_PARAM
 export const FOLDER_PARAM = 'folder'
 
-export type RefusalCode = 'invalid_id' | 'invalid_uid' | 'invalid_param' | 'unknown_param' | 'imap_folder_not_found'
+export type RefusalCode = 'invalid_uid' | 'invalid_param' | 'unknown_param' | 'imap_folder_not_found'
 
 /**
  * The query parameters each route reads — the whole list, so that an unknown one
@@ -62,9 +60,6 @@ export const DOC_ANCHORS = {
 } as const
 
 export type DocAnchor = keyof typeof DOC_ANCHORS
-
-/** A value echoed back in a message is bounded: the caller sent it, the log line should not carry a novel. */
-const quote = (value: string) => `\`${value.length > 80 ? `${value.slice(0, 77)}...` : value}\``
 
 export function refuse(req: Request, anchor: DocAnchor, code: RefusalCode, field: string, message: string) {
   return NextResponse.json(
@@ -100,11 +95,14 @@ export function refuseUnknownParam(req: Request, anchor: DocAnchor, accepted: re
   return null
 }
 
-/** The mailbox parameter, when present, must be a UUID — otherwise Postgres, not the caller, gets the error. */
-export function refuseInvalidAccount(req: Request, anchor: DocAnchor, value: string | null) {
-  if (value === null || UUID_RE.test(value)) return null
-  return refuse(req, anchor, 'invalid_id', ACCOUNT_PARAM,
-    `${ACCOUNT_PARAM} must be a mailbox UUID, got ${quote(value)}`)
+/**
+ * The mailbox parameter, when present, must be a UUID — otherwise Postgres, not the
+ * caller, gets the error. The gate's refusal (`invalid_id`, link `#mailbox-access`),
+ * raised here for a session exactly as the gate raises it for a key.
+ */
+export function refuseInvalidAccount(req: Request, value: string | null) {
+  if (value === null || isUuid(value)) return null
+  return refuseAccountInput(req, invalidAccountId(ACCOUNT_PARAM, value))
 }
 
 /** The path `id` of a message route is its IMAP uid, a positive integer. */

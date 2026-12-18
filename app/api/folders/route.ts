@@ -20,7 +20,7 @@ async function getHandler(req: Request) {
 
   const { searchParams } = new URL(req.url)
   const accountId = searchParams.get('account')
-  const refused = refuseUnknownParam(req, 'folders', FOLDERS_PARAMS) ?? refuseInvalidAccount(req, 'folders', accountId)
+  const refused = refuseUnknownParam(req, 'folders', FOLDERS_PARAMS) ?? refuseInvalidAccount(req, accountId)
   if (refused) return refused
 
   type AccountRow = {

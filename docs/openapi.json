@@ -7425,7 +7425,7 @@
         }
       },
       "CallerRefused": {
-        "description": "An input the caller can correct, refused before any database or mail-server access (`imap_folder_not_found` is the one exception: a folder the caller named, found missing on the server). Either the route's own refusal (`CallerError`) or, for a key, the gate's mailbox-designation refusal (`MailboxDesignationError`) — `unknown_account_param` (`?accountId=`) is raised with that same code by the gate for a key and by the route for a session.",
+        "description": "An input the caller can correct, refused before any database or mail-server access (`imap_folder_not_found` is the one exception: a folder the caller named, found missing on the server). Either the route's own refusal (`CallerError`) or, for a key, the gate's mailbox-designation refusal (`MailboxDesignationError`) — `unknown_account_param` (`?accountId=`) and `invalid_id` (a mailbox that is not a UUID) are raised with those same codes by the gate for a key and by the route for a session.",
         "content": {
           "application/json": {
             "schema": {
@@ -7884,7 +7884,7 @@
           },
           "code": {
             "type": "string",
-            "description": "`invalid_id` (`account` is not a mailbox UUID), `invalid_uid` (the path id is not an IMAP uid), `invalid_param` (`page`/`perPage` not a positive integer), `unknown_param` (a query parameter the route does not read; the message names the one meant), `imap_folder_not_found` (the `folder` the caller named is not on the server)."
+            "description": "`invalid_uid` (the path id is not an IMAP uid), `invalid_param` (`page`/`perPage` not a positive integer), `unknown_param` (a query parameter the route does not read; the message names the one meant), `imap_folder_not_found` (the `folder` the caller named is not on the server)."
           },
           "field": {
             "type": "string"
@@ -9942,7 +9942,7 @@
           "field",
           "docs"
         ],
-        "description": "A request named its mailbox badly. Refused by the gate before the route runs for a key; `unknown_account_param` is also raised by the mail-reading routes for a session, same code and same link. `code` is stable, `field` says which designation to fix, `docs` links to the rule.",
+        "description": "A request named its mailbox badly. Refused by the gate before the route runs for a key; `unknown_account_param` and `invalid_id` are also raised by the mail-reading routes for a session, same code and same link. `code` is stable, `field` says which designation to fix, `docs` links to the rule.",
         "properties": {
           "error": {
             "type": "string",
@@ -9953,9 +9953,10 @@
             "enum": [
               "unknown_account_param",
               "account_conflict",
-              "account_required"
+              "account_required",
+              "invalid_id"
             ],
-            "description": "`unknown_account_param`: `?accountId=` in the URL, where only `account` names a mailbox. `account_conflict`: two designations name two mailboxes (URL vs body, body vs path…). `account_required`: no mailbox named and the key reaches none of its owner's own mailboxes, so there is no default to fall back to."
+            "description": "`invalid_id`: the named mailbox is not a UUID (an e-mail address, `None`), under any name — `account`, `body.accountId`, the path. `unknown_account_param`: `?accountId=` in the URL, where only `account` names a mailbox. `account_conflict`: two designations name two mailboxes (URL vs body, body vs path…). `account_required`: no mailbox named and the key reaches none of its owner's own mailboxes, so there is no default to fall back to."
           },
           "field": {
             "type": "string",
