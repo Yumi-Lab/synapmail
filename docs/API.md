@@ -138,9 +138,15 @@ The prose here stays the reference for the side effects and the error cases a co
   - `invalid_uid` — the path `id` of a message route is not an IMAP uid (a positive integer): `/api/messages/None`.
   - `invalid_param` — `page` or `perPage` is not a positive integer.
   - `unknown_param` — a query parameter the route does not read; the message names the one most likely meant (`accountId` → "use `account`") or lists the accepted names. Nothing is ignored silently: before this, `?accountId=` was dropped and the DEFAULT mailbox served instead.
+  - `imap_folder_not_found` — the `folder` the caller NAMED does not exist on the mail server of that mailbox (`?folder=Nope`); the message names the folder and the mailbox address. Found on the mail server, not before it: this is the one 422 raised after a connection. List the folders with `GET /api/folders`.
   - `invalid_body` — `PUT /api/accounts/[id]/search-index` only, see that route.
 - `409 Conflict` — duplicate unique constraint (e.g. registering an email that already exists).
-- `500 Internal Server Error` — `{ error: String(err) }`, generally an upstream IMAP/SMTP/DB failure.
+- `502 Bad Gateway` — `{ error, code, account: { id, email }, folder, docs }`: the MAIL SERVER of the mailbox failed, on the same mail-reading routes (plus `PATCH`/`DELETE /api/messages/[id]`). The body says which mailbox (id + address) and which folder; the server log carries the same two. `code` is stable:
+  - `imap_auth_failed` — the mail server refused the mailbox credentials (password changed or revoked). Every call on that mailbox fails the same way until its credentials are updated (`PATCH /api/accounts/[id]`); retrying does not help.
+  - `imap_folder_not_found` — the default folder (`INBOX`, no `folder` given) does not exist on the server. The same code is a 422 when the caller named the folder (above).
+  - `imap_unavailable` — the connection was refused, timed out, or was dropped by the server mid-session. Transient: retry later.
+  - `imap_command_failed` — the server answered `NO` or `BAD` to another command; `error` carries the server's text.
+- `500 Internal Server Error` — `{ error: String(err) }`: a failure that is neither the caller's nor the mail server's (database, SMTP, a bug).
 
 No rate limiting yet on Bearer keys — a single key can drive as much traffic as the underlying IMAP/SMTP servers allow.
 

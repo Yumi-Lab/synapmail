@@ -19,6 +19,7 @@ import {
 import type { SearchStreamState, SweepProgress } from '@/lib/search'
 import { withApiLog } from '@/lib/apiLog'
 import { SEARCH_PARAMS, refuseInvalidAccount, refuseUnknownParam } from '@/lib/apiInput'
+import { DEFAULT_FOLDER, imapFailureResponse } from '@/lib/imapFailure'
 
 export const dynamic = 'force-dynamic'
 
@@ -237,7 +238,8 @@ async function getHandler(req: Request) {
 
   const { searchParams } = new URL(req.url)
   const q = searchParams.get(SEARCH_PARAM)?.trim()
-  const folder = searchParams.get('folder') ?? 'INBOX'
+  const folderParam = searchParams.get('folder')
+  const folder = folderParam ?? DEFAULT_FOLDER
   const accountParam = searchParams.get('account')
   const scope = readScope(searchParams.get(SCOPE_PARAM))
   const refused = refuseUnknownParam(req, 'search', SEARCH_PARAMS) ?? refuseInvalidAccount(req, 'search', accountParam)
@@ -250,8 +252,8 @@ async function getHandler(req: Request) {
     return NextResponse.json({ messages: [], total: 0, fields: SEARCH_FIELDS })
   }
 
+  let account: DbEmailAccount | null = null
   try {
-    let account: DbEmailAccount | null
     if (accountParam) {
       account = await getAccessibleAccount(accountParam, authCtx.id, [])
     } else {
@@ -428,7 +430,7 @@ async function getHandler(req: Request) {
       index,
     }, { enabled: isMachineRequest(req) && account.prompt_guard }))
   } catch (err) {
-    return NextResponse.json({ error: String(err), messages: [], total: 0, fields: SEARCH_FIELDS }, { status: 500 })
+    return imapFailureResponse(req, 'search', err, { account, folderParam })
   }
 }
 

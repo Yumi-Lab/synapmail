@@ -9,6 +9,7 @@ import { FOCUS_FILTER, PRIORITY_SORT, byPriorityThenDate } from '@/lib/flags'
 import { guardApiPayload, isMachineRequest } from '@/lib/promptGuard'
 import { withApiLog } from '@/lib/apiLog'
 import { MESSAGES_PARAMS, refuseInvalidAccount, refuseInvalidPositiveInt, refuseUnknownParam } from '@/lib/apiInput'
+import { DEFAULT_FOLDER, imapFailureResponse } from '@/lib/imapFailure'
 
 export const dynamic = 'force-dynamic'
 
@@ -24,7 +25,8 @@ async function getHandler(req: Request) {
     ?? refuseInvalidPositiveInt(req, 'messages', 'page', searchParams.get('page'))
     ?? refuseInvalidPositiveInt(req, 'messages', 'perPage', searchParams.get('perPage'))
   if (refused) return refused
-  const folder = searchParams.get('folder') ?? 'INBOX'
+  const folderParam = searchParams.get('folder')
+  const folder = folderParam ?? DEFAULT_FOLDER
   const filter = (searchParams.get('filter') ?? 'all') as MailListFilter
   const isFocus = filter === FOCUS_FILTER
   // « À traiter » (lot T12) n'est pas paginé : UNE fenêtre des derniers non-lus, scorée puis
@@ -33,15 +35,14 @@ async function getHandler(req: Request) {
   const perPage = isFocus ? FOCUS_SCAN : parseInt(searchParams.get('perPage') ?? '30')
   const byPriority = isFocus || searchParams.get('sort') === PRIORITY_SORT
 
+  type AccountRow = {
+    id: string; email: string; imap_host: string; imap_port: number; imap_secure: boolean;
+    username: string; password_encrypted: string; prompt_guard: boolean;
+    oauth_provider: string | null; oauth_access_token: string | null;
+    oauth_refresh_token: string | null; oauth_expires_at: number | null;
+  }
+  let account: AccountRow | null = null
   try {
-    type AccountRow = {
-      id: string; imap_host: string; imap_port: number; imap_secure: boolean;
-      username: string; password_encrypted: string; prompt_guard: boolean;
-      oauth_provider: string | null; oauth_access_token: string | null;
-      oauth_refresh_token: string | null; oauth_expires_at: number | null;
-    }
-
-    let account: AccountRow | null
     if (accountParam) {
       account = await getAccessibleAccount(accountParam, authCtx.id, [])
     } else {
@@ -75,7 +76,8 @@ async function getHandler(req: Request) {
       authCtx.id
     )
 
-    result.messages = result.messages.map(m => ({ ...m, accountId: account.id }))
+    const accountId = account.id
+    result.messages = result.messages.map(m => ({ ...m, accountId }))
 
     // Hide snoozed messages until their wake time (scheduler drops expired rows).
     const snoozed = await query<{ uid: string }>(
@@ -105,8 +107,7 @@ async function getHandler(req: Request) {
       enabled: isMachineRequest(req) && account.prompt_guard,
     }))
   } catch (err) {
-    console.error('[/api/messages] IMAP error:', String(err))
-    return NextResponse.json({ error: String(err), messages: [], total: 0 }, { status: 500 })
+    return imapFailureResponse(req, 'messages', err, { account, folderParam })
   }
 }
 

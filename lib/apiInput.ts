@@ -27,7 +27,7 @@ export const UID_RE = /^[1-9]\d{0,9}$/
 export const ACCOUNT_PARAM = 'account'
 export const FOLDER_PARAM = 'folder'
 
-export type RefusalCode = 'invalid_id' | 'invalid_uid' | 'invalid_param' | 'unknown_param'
+export type RefusalCode = 'invalid_id' | 'invalid_uid' | 'invalid_param' | 'unknown_param' | 'imap_folder_not_found'
 
 /**
  * The query parameters each route reads — the whole list, so that an unknown one
@@ -56,6 +56,7 @@ export const DOC_ANCHORS = {
   search: '#get-apimessagessearchqfolderaccountscopestream--bearer-messagesread',
   thread: '#get-apimessagesthreadsubjectfolderaccount--bearer-messagesread',
   folders: '#get-apifoldersaccountid--bearer-foldersread',
+  errors: '#errors',
 } as const
 
 export type DocAnchor = keyof typeof DOC_ANCHORS

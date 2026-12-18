@@ -15,6 +15,17 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   réponse, sur sa propre connexion, un seul passage en vol par boîte et dossier. Le compteur et le
   rapprochement restent exacts. Banc : `scripts/check-list-first-page.mjs` (faux serveur IMAP, données
   synthétiques).
+- **Une panne du serveur de courrier dit quoi et où** (`lib/imapFailure.ts`, routes de lecture du courrier
+  `GET /api/messages`, `/api/messages/search`, `/api/messages/thread`, `GET|PATCH|DELETE /api/messages/[id]`, sa
+  pièce jointe, `GET /api/folders`). Mesuré en production (6 h de journal des clés) : 471 « IMAP error: Command
+  failed » rendues en 500 `{ error }` sans nommer la boîte ni le dossier — pour la plupart une boîte dont le mot
+  de passe est refusé. Désormais un échec du serveur IMAP rend **502** `{ error, code, account: { id, email },
+  folder, docs }` avec un `code` stable (`imap_auth_failed`, `imap_folder_not_found`, `imap_unavailable`,
+  `imap_command_failed`), et le journal serveur nomme la boîte et le dossier. Un dossier NOMMÉ par l'appelant que
+  le serveur n'a pas est une faute d'appelant : **422** `imap_folder_not_found` sur `folder`, avec le nom fautif.
+  Les erreurs qui ne viennent pas du serveur de courrier gardent leur 500. Une seule fonction de traduction,
+  appelée depuis le `catch` de chaque route. Banc : `scripts/check-imap-failures.mjs` (gestionnaires réels,
+  faux serveur IMAP : LOGIN refusé, dossier absent, connexion refusée, connexion coupée après LOGIN).
 
 ## [Unreleased] — fork Yumi-Lab (branche `feat/search-index`) — un index local des en-têtes, par boîte — 2026-12-16
 

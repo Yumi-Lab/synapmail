@@ -8,6 +8,7 @@ import { resolveFolder } from '@/lib/folderResolve'
 import { detectSpecials } from '@/lib/specialFolders'
 import { withApiLog } from '@/lib/apiLog'
 import { FOLDERS_PARAMS, refuseInvalidAccount, refuseUnknownParam } from '@/lib/apiInput'
+import { imapFailureResponse } from '@/lib/imapFailure'
 
 export const dynamic = 'force-dynamic'
 
@@ -21,15 +22,14 @@ async function getHandler(req: Request) {
   const refused = refuseUnknownParam(req, 'folders', FOLDERS_PARAMS) ?? refuseInvalidAccount(req, 'folders', accountId)
   if (refused) return refused
 
+  type AccountRow = {
+    id: string; email: string; imap_host: string; imap_port: number; imap_secure: boolean;
+    username: string; password_encrypted: string;
+    oauth_provider: string | null; oauth_access_token: string | null;
+    oauth_refresh_token: string | null; oauth_expires_at: number | null;
+  }
+  let account: AccountRow | null = null
   try {
-    type AccountRow = {
-      id: string; imap_host: string; imap_port: number; imap_secure: boolean;
-      username: string; password_encrypted: string;
-      oauth_provider: string | null; oauth_access_token: string | null;
-      oauth_refresh_token: string | null; oauth_expires_at: number | null;
-    }
-
-    let account: AccountRow | null
     if (accountId) {
       account = await getAccessibleAccount(accountId, authCtx.id, [])
     } else {
@@ -116,7 +116,7 @@ async function getHandler(req: Request) {
 
     return NextResponse.json({ data: withCounts })
   } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 500 })
+    return imapFailureResponse(req, 'folders', err, { account, folderParam: null })
   }
 }
 
