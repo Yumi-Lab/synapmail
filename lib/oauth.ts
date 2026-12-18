@@ -101,7 +101,8 @@ function emailFromIdToken(idToken: string | undefined): string {
 
 export interface TokenResult {
   accessToken: string
-  refreshToken: string
+  /** `null` when the provider sent none: the stored one is kept, never overwritten. */
+  refreshToken: string | null
   expiresAt: number
   email: string
 }
@@ -114,7 +115,7 @@ export async function exchangeCode(provider: OAuthProvider, code: string): Promi
   )
   return {
     accessToken: data.access_token,
-    refreshToken: data.refresh_token ?? '',
+    refreshToken: data.refresh_token ?? null,
     expiresAt: Date.now() + data.expires_in * 1000,
     email: emailFromIdToken(data.id_token),
   }
@@ -123,14 +124,15 @@ export async function exchangeCode(provider: OAuthProvider, code: string): Promi
 export async function refreshAccessToken(
   provider: string | null | undefined,
   refreshToken: string
-): Promise<{ accessToken: string; expiresAt: number }> {
+): Promise<Omit<TokenResult, 'email'>> {
   const spec = oauthSpec(provider)
   const data = await tokenRequest(
     spec,
     { refresh_token: refreshToken, grant_type: 'refresh_token', ...spec.refreshParams },
     'Token refresh failed'
   )
-  return { accessToken: data.access_token, expiresAt: Date.now() + data.expires_in * 1000 }
+  // Microsoft rotates the refresh token on each renewal; Google answers without one.
+  return { accessToken: data.access_token, refreshToken: data.refresh_token ?? null, expiresAt: Date.now() + data.expires_in * 1000 }
 }
 
 /** The token columns of a mailbox, as `lib/accounts.ts` `toImapConfig()` names them. */
@@ -154,8 +156,9 @@ export async function freshAccessToken(account: OAuthAccount): Promise<string> {
   const refreshed = await refreshAccessToken(account.oauthProvider, account.oauthRefreshToken)
   if (account.id) {
     await query(
-      'UPDATE email_accounts SET oauth_access_token = $1, oauth_expires_at = $2 WHERE id = $3',
-      [refreshed.accessToken, refreshed.expiresAt, account.id]
+      `UPDATE email_accounts SET oauth_access_token = $1, oauth_expires_at = $2,
+         oauth_refresh_token = COALESCE($3, oauth_refresh_token) WHERE id = $4`,
+      [refreshed.accessToken, refreshed.expiresAt, refreshed.refreshToken, account.id]
     )
   }
   return refreshed.accessToken

@@ -4,10 +4,10 @@
  * Microsoft AND Google, read by the consent URL, the token exchange, the token refresh
  * and the switch that shows or hides each button.
  *
- * PURE: `fetch` is replaced by a recorder, no database (`freshAccessToken` is given an
- * account without an id, so it has nothing to persist), no browser, no network. The
+ * PURE: `fetch` is replaced by a recorder, `lib/db` by a recorder of the SQL it would
+ * have run (statement + bound values, never a connection), no browser, no network. The
  * provider endpoints are never reached — the bench asserts WHICH endpoint would have
- * been reached, with WHICH form.
+ * been reached, with WHICH form, and WHICH statement would have been written.
  *
  * Measured before this lot: `lib/imap.ts` and `lib/smtp.ts` both refreshed through
  * Microsoft's token endpoint WHATEVER `oauth_provider` said — a Google mailbox would
@@ -25,12 +25,18 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 // `next/server` has no `exports` map, so bare node needs the file's extension; the REAL
-// module is used (NextResponse.redirect + its cookie jar), not a stand-in.
+// module is used (NextResponse.redirect + its cookie jar), not a stand-in. `lib/db` is a
+// recorder: every statement lands in `db.calls`, every SELECT answers `db.rows`.
+const db = { calls: [], rows: [] }
+globalThis.__oauthBench = db
+const DB_STUB = `export const query = async (sql, values) => { globalThis.__oauthBench.calls.push({ sql, values }); return globalThis.__oauthBench.rows }`
 registerHooks({
   resolve: (specifier, context, next) =>
     specifier === 'next/server'
       ? next(pathToFileURL(join(ROOT, 'node_modules', 'next', 'server.js')).href, context)
-      : next(specifier, context),
+      : specifier === './db' && context.parentURL?.includes('/lib/')
+        ? { url: `data:text/javascript,${encodeURIComponent(DB_STUB)}`, shortCircuit: true }
+        : next(specifier, context),
 })
 const ok = label => console.log(`  ok  ${label}`)
 
@@ -46,15 +52,18 @@ const setEnv = (vars) => { for (const k of Object.keys(ENV)) delete process.env[
 
 /** Every token request the code would have sent: URL + decoded form, in order. */
 const sent = []
+/** What the provider answers on top of the access token: a refresh_token, or nothing. */
+let tokenExtras = {}
 globalThis.fetch = async (url, init) => {
   const form = Object.fromEntries(new URLSearchParams(String(init?.body)))
   sent.push({ url: String(url), form })
-  return new Response(JSON.stringify({ access_token: `fresh-from-${new URL(url).hostname}`, expires_in: 3600 }), { status: 200 })
+  return new Response(JSON.stringify({ access_token: `fresh-from-${new URL(url).hostname}`, expires_in: 3600, ...tokenExtras }), { status: 200 })
 }
 
 const { OAUTH_PROVIDER_IDS, oauthStartPath } = await import('../lib/oauthProviders.ts')
 const oauth = await import('../lib/oauth.ts')
-const { authorizeUrl, configuredOAuthProviders, freshAccessToken, isOAuthConfigured, oauthSpec, refreshAccessToken } = oauth
+const { authorizeUrl, configuredOAuthProviders, exchangeCode, freshAccessToken, isOAuthConfigured, oauthSpec, refreshAccessToken } = oauth
+const { NextRequest } = await import('next/server')
 
 // ── The consent URL: the exact parameters, nothing more ──────────────────────────────
 console.log('authorizeUrl — the consent page each provider documents, with its exact parameters')
@@ -145,6 +154,62 @@ for (const file of ['lib/imap.ts', 'lib/smtp.ts']) {
   assert.ok(!/msOAuth|googleOAuth/.test(src), `${file} must not name a provider module`)
 }
 ok('imap.ts and smtp.ts share that one refresh; neither names a provider')
+
+
+// ── The refresh token is never erased: a reply without one keeps the stored one ──────
+console.log('refresh token — a token reply without refresh_token never empties the stored one')
+setEnv(ENV)
+const REFRESH_TOKEN_SET = /oauth_refresh_token\s*=\s*COALESCE\(\$(\d+),\s*oauth_refresh_token\)/
+/** The value an UPDATE binds to oauth_refresh_token, and whether it keeps the stored one when that value is null. */
+const refreshTokenWrite = call => {
+  const m = REFRESH_TOKEN_SET.exec(call.sql)
+  assert.ok(m, `the UPDATE must keep the stored refresh token when the reply has none:\n${call.sql}`)
+  return call.values[Number(m[1]) - 1]
+}
+
+tokenExtras = {}
+assert.equal((await exchangeCode('google', 'c0de')).refreshToken, null, 'no refresh_token in the reply: null, never the empty string')
+tokenExtras = { refresh_token: 'rt-from-exchange' }
+assert.equal((await exchangeCode('google', 'c0de')).refreshToken, 'rt-from-exchange')
+ok('exchangeCode: the refresh token is what the provider sent, or null — never the empty string')
+
+const { finishOAuth } = await import('../lib/oauthFlow.ts')
+const callback = (params, cookie = 'google_oauth_state=st4te') =>
+  new NextRequest(`${ORIGIN}/api/oauth/google/callback?${new URLSearchParams(params)}`, { headers: { cookie } })
+
+db.rows = [{ id: 'box-1' }]
+for (const [extras, stored] of [[{}, null], [{ refresh_token: 'rt-new' }, 'rt-new']]) {
+  tokenExtras = extras
+  db.calls.length = 0
+  const res = await finishOAuth(callback({ state: 'st4te', code: 'c0de' }), 'user-1', 'fallback@example.invalid', 'google')
+  assert.equal(new URL(res.headers.get('location')).searchParams.get('success'), 'google')
+  const update = db.calls.find(c => /^\s*UPDATE email_accounts/.test(c.sql))
+  assert.ok(update, 'an existing mailbox is re-tokened by an UPDATE')
+  assert.equal(refreshTokenWrite(update), stored)
+}
+ok('re-signing into an existing mailbox: a reply without refresh_token binds null and COALESCEs onto the stored one; with one, stores it')
+
+for (const [extras, stored] of [[{}, null], [{ refresh_token: 'rt-rotated' }, 'rt-rotated']]) {
+  tokenExtras = extras
+  db.calls.length = 0
+  await freshAccessToken({ id: 'box-1', oauthProvider: 'microsoft', oauthAccessToken: 'old', oauthRefreshToken: 'rt-stored', oauthExpiresAt: 0 })
+  assert.equal(db.calls.length, 1)
+  assert.equal(refreshTokenWrite(db.calls[0]), stored)
+}
+ok('renewing: Microsoft rotates its refresh token — a rotated one is stored, a reply without one keeps the stored one')
+
+tokenExtras = {}
+for (const [params, cookie] of [
+  [{ error: 'access_denied' }, 'google_oauth_state=st4te'],
+  [{ state: 'wrong', code: 'c0de' }, 'google_oauth_state=st4te'],
+  [{ state: 'st4te', code: 'c0de' }, 'google_oauth_state=st4te'],
+]) {
+  const res = await finishOAuth(callback(params, cookie), 'user-1', 'fallback@example.invalid', 'google')
+  assert.equal(res.status, 307)
+  assert.match(res.headers.get('set-cookie') ?? '', /google_oauth_state=;.*(Max-Age=0|Expires=Thu, 01 Jan 1970)/i,
+    `the state cookie must be cleared on ${JSON.stringify(params)}`)
+}
+ok('the state cookie is cleared on every way out of the callback: provider error, bad state, success')
 
 // ── The switch: no variables, no button, no route ────────────────────────────────────
 console.log('configuredOAuthProviders — the switch each button and route reads')

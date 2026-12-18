@@ -333,6 +333,8 @@ Flips the user and the share to `active` and clears the token: single use. Until
 
 One flow, one table (`lib/oauth.ts`, keyed by `oauthProvider`): the consent URL, the code exchange and the token refresh read the provider's own endpoints there — `lib/msOAuth.ts` and `lib/googleOAuth.ts` are the two entries. A provider is **offered** only when the instance holds its client credentials (`MICROSOFT_CLIENT_ID` + `MICROSOFT_CLIENT_SECRET`, `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET`): the web client hides the corresponding button, and the start route answers `404 { error, code: 'oauth_provider_not_configured', docs }` naming the two variables to set.
 
+A token reply (exchange or refresh, either provider) that carries no `refresh_token` never erases the stored one: the mailbox keeps the refresh token it had (Google answers a refresh without one; Microsoft rotates it on every refresh, and the rotated one is stored). The callback clears its `state` cookie on every way out — provider error, bad state, success.
+
 ### `GET /api/oauth/microsoft` — session only
 Redirects to Microsoft's consent screen (`login.microsoftonline.com/consumers`, scopes `openid email profile offline_access IMAP.AccessAsUser.All SMTP.Send`). Sets a CSRF `state` in an httpOnly cookie (`microsoft_oauth_state`, 10 min TTL). No JSON response — a `307` redirect; `404` when the provider is not configured (above).
 

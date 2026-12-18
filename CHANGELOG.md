@@ -35,6 +35,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   écrite qu'une fois.
 
 ### Fixed
+- **Jeton de renouvellement OAuth jamais effacé** (`lib/oauth.ts`, `lib/oauthFlow.ts`). Une réponse de jeton sans
+  `refresh_token` (échange ou renouvellement, Google ou Microsoft) écrivait `''` dans `oauth_refresh_token` quand la
+  boîte existait déjà : la boîte perdait son jeton et cessait de fonctionner après une heure. La valeur absente est
+  désormais `null`, et les deux UPDATE gardent le jeton stocké (`COALESCE($n, oauth_refresh_token)`) ; un jeton tourné
+  par Microsoft au renouvellement est enregistré. Le cookie d'état du retour OAuth est effacé sur toutes les sorties,
+  y compris `?error=` (il survivait au refus de consentement). Banc `scripts/check-oauth-providers.mjs` (faux `lib/db`
+  enregistreur) : rouge avant, vert après.
 - **Jeton OAuth renouvelé chez le bon fournisseur** (`lib/oauth.ts`, `lib/imap.ts`, `lib/smtp.ts`). `imap.ts` et `smtp.ts`
   renouvelaient chacun le jeton par le point de terminaison Microsoft quel que soit `oauth_provider` : une boîte Google
   aurait cessé de fonctionner après une heure. Une seule fonction `freshAccessToken()` (table `fournisseur → fiche`)

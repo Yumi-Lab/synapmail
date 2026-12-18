@@ -53,16 +53,17 @@ export async function finishOAuth(
 ): Promise<NextResponse> {
   const { searchParams } = req.nextUrl
   const error = searchParams.get('error')
-  if (error) return accountsPage(req, { error })
-
   const savedState = req.cookies.get(stateCookie(provider))?.value
   const state = searchParams.get('state')
   const code = searchParams.get('code')
-  const response = !state || state !== savedState
-    ? accountsPage(req, { error: 'invalid_state' })
-    : !code
-      ? accountsPage(req, { error: 'no_code' })
-      : await createOrRetoken(req, userId, fallbackEmail, provider, code)
+  const response = error
+    ? accountsPage(req, { error })
+    : !state || state !== savedState
+      ? accountsPage(req, { error: 'invalid_state' })
+      : !code
+        ? accountsPage(req, { error: 'no_code' })
+        : await createOrRetoken(req, userId, fallbackEmail, provider, code)
+  // One way out, whatever the branch: the single-use state never outlives its callback.
   response.cookies.delete(stateCookie(provider))
   return response
 }
@@ -80,7 +81,8 @@ async function createOrRetoken(req: Request, userId: string, fallbackEmail: stri
     if (existing.length > 0) {
       await query(
         `UPDATE email_accounts SET
-           oauth_access_token = $1, oauth_refresh_token = $2, oauth_expires_at = $3, oauth_provider = $4
+           oauth_access_token = $1, oauth_refresh_token = COALESCE($2, oauth_refresh_token),
+           oauth_expires_at = $3, oauth_provider = $4
          WHERE id = $5`,
         [accessToken, refreshToken, expiresAt, provider, existing[0].id]
       )
