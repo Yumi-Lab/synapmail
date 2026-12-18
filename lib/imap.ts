@@ -9,7 +9,7 @@ import type { MailListFilter } from './flags'
 import { SEARCH_FIELDS, SEARCH_RESULT_LIMIT, orderFoldersForSearch, splitFolderPasses } from './search'
 import type { FolderRank } from './search'
 import { detectSpecials } from './specialFolders'
-import { indexForget, indexForgetFolder, indexMarkFolderRead, indexSetRead, indexSetStarred, searchIndexFolders } from './searchIndex'
+import { indexForget, indexForgetFolder, indexMarkFolderRead, indexSetRead, indexSetStarred, indexedFolders, searchIndexFolders } from './searchIndex'
 import type { IndexedFolder } from './searchIndex'
 import { SEARCH_INDEX_FIELDS } from './searchIndexFields'
 import type { SearchedField } from './searchIndexFields'
@@ -163,6 +163,82 @@ export async function createClient(account: AccountConfig): Promise<ImapFlow> {
   return client
 }
 
+/**
+ * How a folder list is ordered. `date`: newest sent date first — from the search index when
+ * the folder is indexed and complete, else from the server's `SORT` when it announces it.
+ * `arrival`: the server's sequence order (newest arrival first), the only order a server
+ * without `SORT` and without an index can give — a message moved in yesterday but written in
+ * 2023 then leads the list.
+ */
+export const LIST_ORDERS = ['date', 'arrival'] as const
+export type ListOrder = (typeof LIST_ORDERS)[number]
+
+/** The `SORT`/`SEARCH` key of each list filter (RFC 3501 §6.4.4). */
+const FILTER_SEARCH_KEY: Record<MailListFilter, string> = { all: 'ALL', unread: 'UNSEEN', flagged: 'FLAGGED', focus: 'UNSEEN' }
+
+/** The IMAP capability of RFC 5256. */
+const SORT_CAPABILITY = 'SORT'
+
+type ImapAtom = { type: 'ATOM'; value: string }
+type ImapExec = {
+  exec(command: string, attributes: Array<ImapAtom | ImapAtom[]>, options: {
+    untagged: Record<string, (untagged: { attributes?: ImapAtom[] }) => Promise<void>>
+  }): Promise<{ next: () => void }>
+}
+
+/**
+ * `UID SORT (REVERSE DATE) UTF-8 <key>`: the matching UIDs, newest sent date first (RFC 5256;
+ * the sent date falls back to the internal date when the header is missing — what
+ * `messageDate()` does too). imapflow has no `sort()`, so this goes through its raw `exec`.
+ * ponytail: the whole UID list comes back, as `SEARCH ALL` does — `RETURN (PARTIAL …)`
+ * (RFC 5267, `CONTEXT=SORT`) would bound it to the page, on a server that announces it.
+ */
+async function uidsByDateDesc(client: ImapFlow, searchKey: string): Promise<number[]> {
+  const atom = (value: string): ImapAtom => ({ type: 'ATOM', value })
+  const uids: number[] = []
+  const response = await (client as unknown as ImapExec).exec(
+    'UID SORT',
+    [[atom('REVERSE'), atom('DATE')], atom('UTF-8'), atom(searchKey)],
+    {
+      untagged: {
+        SORT: async untagged => {
+          for (const a of untagged.attributes ?? []) {
+            const uid = Number(a.value)
+            if (Number.isInteger(uid) && uid > 0) uids.push(uid)
+          }
+        },
+      },
+    }
+  )
+  response.next()
+  return uids
+}
+
+/**
+ * One page of a COMPLETE indexed folder, newest first, as UIDs: the messages above the
+ * index cursor (arrived since its last round, at most `INDEX_INTERVAL_MS` ago) are on the
+ * server only and lead the list, newest UID first; the rest comes from the index, by sent
+ * date. The tail is one `UID SEARCH` bounded to a UID range — never the whole folder.
+ * ponytail: a UID the index still holds but the server no longer has (moved or deleted by
+ * another client, before the indexer's next reconcile) makes the page one message short.
+ */
+async function pageFromIndex(
+  client: ImapFlow, accountId: string, folder: string, lastUid: number, offset: number, perPage: number
+): Promise<number[]> {
+  // `UID n:*` always returns the last message, even when `n` is above the highest UID.
+  const raw = await client.search({ uid: `${lastUid + 1}:*` }, { uid: true })
+  const tail = (Array.isArray(raw) ? raw : []).filter(uid => uid > lastUid).sort((a, b) => b - a)
+  const fromTail = tail.slice(offset, offset + perPage)
+  const need = perPage - fromTail.length
+  if (need === 0) return fromTail
+  const rows = await query<{ uid: string }>(
+    `SELECT uid FROM search_index WHERE account_id = $1 AND folder = $2
+     ORDER BY date DESC NULLS LAST, uid DESC LIMIT $3 OFFSET $4`,
+    [accountId, folder, need, Math.max(0, offset - tail.length)]
+  )
+  return [...fromTail, ...rows.map(r => Number(r.uid))]
+}
+
 export async function listMessages(
   account: AccountConfig,
   folder: string,
@@ -170,7 +246,7 @@ export async function listMessages(
   perPage: number,
   filter: MailListFilter = 'all',
   userId?: string
-): Promise<{ messages: Message[]; total: number }> {
+): Promise<{ messages: Message[]; total: number; order: ListOrder }> {
   const client = await createClient(account)
   try {
     const mailbox = await client.mailboxOpen(folder)
@@ -179,38 +255,57 @@ export async function listMessages(
     // VIEW being paged — the whole mailbox for "all", the MATCHES for a filter.
     const mailboxSize = mailbox.exists
     let total = mailboxSize
+    const offset = (page - 1) * perPage
 
-    // For "all" we derive the page range directly from mailbox.exists:
-    // sequence numbers are 1..N, with N being the newest message.
-    // This avoids SEARCH ALL which returns all N sequence numbers just to
-    // slice a small page — a significant win on large mailboxes.
-    // For filtered views (unread/starred) we still need SEARCH.
-    let pageSeqs: number[]
-    if (filter === 'all') {
-      const end = mailboxSize - (page - 1) * perPage
-      const start = Math.max(1, end - perPage + 1)
-      pageSeqs = []
-      for (let seq = end; seq >= start; seq--) pageSeqs.push(seq)
+    // The page, newest first, as UIDs (index, SORT) or as SEQUENCE numbers (arrival order).
+    // `byUid` is read by the fetch below: the ids and the fetch option must agree, or a
+    // page silently names other messages.
+    let pageIds: number[]
+    let byUid = true
+    let order: ListOrder = 'date'
+    // The flags of the index are only refreshed by its reconcile: a filtered view (unread,
+    // starred) always asks the server.
+    const indexed = filter === 'all' ? (await indexedFolders(account.id)).get(folder) : undefined
+    if (indexed && account.id) {
+      pageIds = await pageFromIndex(client, account.id, folder, indexed.lastUid, offset, perPage)
+    } else if (client.capabilities.has(SORT_CAPABILITY)) {
+      const sorted = await uidsByDateDesc(client, FILTER_SEARCH_KEY[filter])
+      if (filter !== 'all') total = sorted.length
+      pageIds = sorted.slice(offset, offset + perPage)
     } else {
-      const criteria = filter === 'unread' ? { seen: false } : { flagged: true }
-      const raw = await client.search(criteria)
-      const allSeqs = Array.isArray(raw) ? raw : []
-      // A filtered view ends where its matches end. Reporting the mailbox size here made the
-      // list believe thousands of messages remained: it kept asking for empty pages forever.
-      total = allSeqs.length
-      const reversed = [...allSeqs].reverse()
-      pageSeqs = reversed.slice((page - 1) * perPage, page * perPage) as number[]
+      byUid = false
+      order = 'arrival'
+      // For "all" we derive the page range directly from mailbox.exists:
+      // sequence numbers are 1..N, with N being the newest message.
+      // This avoids SEARCH ALL which returns all N sequence numbers just to
+      // slice a small page — a significant win on large mailboxes.
+      // For filtered views (unread/starred) we still need SEARCH.
+      if (filter === 'all') {
+        const end = mailboxSize - offset
+        const start = Math.max(1, end - perPage + 1)
+        pageIds = []
+        for (let seq = end; seq >= start; seq--) pageIds.push(seq)
+      } else {
+        const criteria = filter === 'unread' ? { seen: false } : { flagged: true }
+        const raw = await client.search(criteria)
+        const allSeqs = Array.isArray(raw) ? raw : []
+        // A filtered view ends where its matches end. Reporting the mailbox size here made the
+        // list believe thousands of messages remained: it kept asking for empty pages forever.
+        total = allSeqs.length
+        pageIds = [...allSeqs].reverse().slice(offset, offset + perPage)
+      }
     }
     const messages: Message[] = []
-    if (pageSeqs.length > 0) {
-      // Both branches above produce SEQUENCE numbers, and this range is read as such:
-      // `{ uid: true }` must be added to the SEARCH and to this fetch's options together,
-      // or never — adding it to one alone silently breaks the filtered pagination.
-      for await (const msg of client.fetch(pageSeqs as unknown as string, {
+    if (pageIds.length > 0) {
+      // A server answers a FETCH in ITS order, not the page's: each message goes back to the
+      // rank of its id, so the array reads in the order the answer announces.
+      const rank = new Map(pageIds.map((id, at) => [id, at]))
+      const rankOf = new Map<Message, number>()
+      for await (const msg of client.fetch(pageIds as unknown as string, {
         uid: true, flags: true, envelope: true, bodyStructure: true, internalDate: true,
         size: true,
         headers: ['list-unsubscribe', 'x-priority'],
-      } as Parameters<typeof client.fetch>[1])) {
+      } as Parameters<typeof client.fetch>[1], { uid: byUid })) {
         const subject = msg.envelope?.subject ?? '(no subject)'
         // Thread ID: use In-Reply-To from envelope if available (chained reply), else normalized subject
         const inReplyTo = (msg.envelope as Record<string, unknown>)?.inReplyTo as string | undefined
@@ -231,7 +326,7 @@ export async function listMessages(
         const xPriorityRaw = getHeader('x-priority')
         const xPriority = xPriorityRaw ? parseInt(xPriorityRaw.trim(), 10) || undefined : undefined
 
-        messages.push({
+        const message: Message = {
           uid: String(msg.uid),
           messageId: msg.envelope?.messageId ?? '',
           from: {
@@ -253,48 +348,17 @@ export async function listMessages(
           size: msgAny.size as number | undefined,
           listUnsubscribe: listUnsub,
           xPriority,
-        })
-      }
-    }
-
-    // Reconcile the cache for this folder on the first page: collect every live
-    // UID so ghost rows (message moved/deleted from another client, rule, or
-    // expunge) can be pruned. Without this, `messages_cache` accumulates stale
-    // `is_read = false` rows that pollute the focus list and unread counts.
-    let liveUids: string[] | null = null
-    let unseenCount: number | null = null
-    if (page === 1 && account.id) {
-      try {
-        const all = await client.search({ all: true }, { uid: true })
-        if (Array.isArray(all)) {
-          liveUids = all.map(String)
-        } else if (mailboxSize === 0) {
-          liveUids = []          // genuinely empty mailbox — NOT an empty filtered view
         }
-        // a non-array result on a non-empty mailbox → leave null, skip pruning
-      } catch {
-        liveUids = null
+        rankOf.set(message, rank.get(byUid ? msg.uid : msg.seq) ?? rank.size)
+        messages.push(message)
       }
-      // Authoritative unread count for this folder — server-side SEARCH UNSEEN,
-      // not bounded by `perPage` like counting messages_cache rows would be.
-      try {
-        if (mailboxSize === 0) {
-          unseenCount = 0
-        } else {
-          const unseen = await client.search({ seen: false }, { uid: true })
-          if (Array.isArray(unseen)) unseenCount = unseen.length
-        }
-      } catch {
-        unseenCount = null
-      }
+      messages.sort((a, b) => rankOf.get(a)! - rankOf.get(b)!)
     }
 
     // Upsert messages_cache — fire-and-forget, non-bloquant
     // RETURNING xmax: 0 = nouvelle ligne (message jamais vu) → tracker le contact une seule fois
     if (account.id) {
       const accountId = account.id
-      const seenUids = liveUids
-      const unseen = unseenCount
       void (async () => {
         try {
           for (const m of messages) {
@@ -324,40 +388,103 @@ export async function listMessages(
               upsertContact(userId, { name: m.from.name, address: m.from.address }, 'received').catch(() => {})
             }
           }
-
-          // Prune ghost rows for this folder (UID no longer live).
-          if (seenUids !== null) {
-            if (seenUids.length > 0) {
-              await query(
-                `DELETE FROM messages_cache
-                 WHERE account_id = $1 AND folder = $2 AND NOT (uid = ANY($3::varchar[]))`,
-                [accountId, folder, seenUids]
-              )
-            } else {
-              await query(
-                `DELETE FROM messages_cache WHERE account_id = $1 AND folder = $2`,
-                [accountId, folder]
-              )
-            }
-          }
-
-          // Persist the authoritative unread count (SEARCH UNSEEN above).
-          if (unseen !== null) {
-            await query(
-              `INSERT INTO mailbox_stats (account_id, folder, unread_count, synced_at)
-               VALUES ($1, $2, $3, NOW())
-               ON CONFLICT (account_id, folder) DO UPDATE SET
-                 unread_count = EXCLUDED.unread_count, synced_at = NOW()`,
-              [accountId, folder, unseen]
-            )
-          }
         } catch { /* non-bloquant */ }
       })()
+      // The cache reconcile and the unread count walk the WHOLE folder (SEARCH ALL / SEARCH
+      // UNSEEN): off the response path, on their own connection — page 1 answers like page 2.
+      if (page === 1) void syncMailboxStats(account, folder)
     }
 
-    return { messages, total }
+    return { messages, total, order }
   } finally {
     await client.logout()
+  }
+}
+
+/** One reconcile in flight per (account, folder): a hammered page 1 must not stack SEARCH ALLs. */
+const syncingMailboxes = new Map<string, Promise<void>>()
+
+/**
+ * Reconcile `messages_cache` for a folder and record its authoritative unread count in
+ * `mailbox_stats`, on a connection of its own. Only the CACHED uids can be ghosts (message
+ * moved/deleted from another client, rule, or expunge — stale `is_read = false` rows that
+ * pollute the focus list and unread counts), so the server is asked which of THEM are still
+ * live — not for every uid of the folder: a 167 000-message folder answered `SEARCH ALL` with
+ * ~1.2 MB that this process parsed and shipped to Postgres while the next request ran (page 1
+ * measured at 2× page 2 on staging, 2026-12-18). The count is `STATUS (UNSEEN)`: one number,
+ * not the uid list of every unseen message. Never rejects: a failed pass leaves the previous
+ * state. A second call while a pass is in flight joins that pass instead of opening a connection.
+ */
+export function syncMailboxStats(account: AccountConfig, folder: string): Promise<void> {
+  if (!account.id) return Promise.resolve()
+  const key = `${account.id}\u0000${folder}`
+  let pass = syncingMailboxes.get(key)
+  if (!pass) {
+    pass = runMailboxSync(account, folder).finally(() => syncingMailboxes.delete(key))
+    syncingMailboxes.set(key, pass)
+  }
+  return pass
+}
+
+/** `1,2,3,5,9,10` → `1:3,5,9:10` — the compact sequence set the IMAP grammar expects. */
+export function sequenceSet(uids: Array<string | number>): string {
+  const sorted = Array.from(new Set(uids.map(Number))).sort((a, b) => a - b)
+  const parts: string[] = []
+  for (let i = 0; i < sorted.length; i++) {
+    const start = sorted[i]
+    while (i + 1 < sorted.length && sorted[i + 1] === sorted[i] + 1) i++
+    parts.push(start === sorted[i] ? String(start) : `${start}:${sorted[i]}`)
+  }
+  return parts.join(',')
+}
+
+async function runMailboxSync(account: AccountConfig, folder: string): Promise<void> {
+  try {
+    const cached = (await query<{ uid: string }>(
+      'SELECT uid FROM messages_cache WHERE account_id = $1 AND folder = $2',
+      [account.id, folder]
+    )).map(r => r.uid)
+    let dead: string[] | null = null
+    let unseenCount: number | null = null
+    const client = await createClient(account)
+    try {
+      // Asked before SELECT: STATUS is meant for a mailbox that is not the selected one.
+      const status = await client.status(folder, { unseen: true })
+      if (typeof status.unseen === 'number') unseenCount = status.unseen
+      if (cached.length > 0) {
+        await client.mailboxOpen(folder)
+        // ponytail: the command grows with the cached set (a folder paged to its end caches it
+        // all); contiguous pages collapse to one `a:b`, a scattered cache would need chunking.
+        const live = await client.search({ uid: sequenceSet(cached) }, { uid: true })
+        if (Array.isArray(live)) {
+          const alive = new Set(live.map(String))
+          dead = cached.filter(uid => !alive.has(uid))
+        }
+        // a non-array result → leave null, skip pruning
+      }
+    } finally {
+      await client.logout()
+    }
+
+    // Only the rows that were checked are pruned: a row cached by a request that ran
+    // meanwhile was not in `cached`, and must not be taken for a ghost.
+    if (dead !== null && dead.length > 0) {
+      await query(
+        'DELETE FROM messages_cache WHERE account_id = $1 AND folder = $2 AND uid = ANY($3::varchar[])',
+        [account.id, folder, dead]
+      )
+    }
+    if (unseenCount !== null) {
+      await query(
+        `INSERT INTO mailbox_stats (account_id, folder, unread_count, synced_at)
+         VALUES ($1, $2, $3, NOW())
+         ON CONFLICT (account_id, folder) DO UPDATE SET
+           unread_count = EXCLUDED.unread_count, synced_at = NOW()`,
+        [account.id, folder, unseenCount]
+      )
+    }
+  } catch (err) {
+    console.error(`[imap/sync] account ${account.id} / ${folder}:`, err)
   }
 }
 

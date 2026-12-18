@@ -1,6 +1,6 @@
 import { query } from './db'
 import { sendMail } from './smtp'
-import { appendToSentFolder, getAttachmentContent, listMessages, getMessage } from './imap'
+import { appendToSentFolder, getAttachmentContent, listMessages, getMessage, syncMailboxStats } from './imap'
 import { schedulerEvents } from './schedulerEvents'
 import { upsertContactsFromAddresses } from './contacts'
 import { getEnabledRulesForAccount, applyRulesToMessages, logRuleExecution, tagsForMessages } from './rules'
@@ -270,7 +270,9 @@ export async function processSnoozes(): Promise<void> {
 // independently of what the user opens in the UI. Without this, an account the
 // user never navigates to keeps stale/zero unread counts (the cache is only
 // written when /api/messages is hit). listMessages() upserts the fetched page
-// and, on page 1, reconciles (prunes rows whose UID is no longer live).
+// and, on page 1, starts the reconcile (prunes rows whose UID is no longer live,
+// records the unseen count) off the response path; awaiting it here keeps the
+// tick one mailbox at a time instead of one connection per account at once.
 // ---------------------------------------------------------------------------
 
 const SYNC_FOLDERS = ['INBOX']       // extend if other folders need background counts
@@ -299,6 +301,7 @@ export async function processInboxSync(): Promise<void> {
         // 'all' (not 'unread') so recently-read messages also get their
         // is_read flipped in the cache — keeps the count accurate, not just growing.
         await listMessages(accountConfig, folder, 1, SYNC_PAGE_SIZE, 'all', acc.user_id)
+        await syncMailboxStats(accountConfig, folder)
       } catch (err) {
         console.error(`[scheduler/sync] account ${acc.id} / ${folder}:`, err)
       }

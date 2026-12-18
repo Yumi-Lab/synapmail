@@ -43,10 +43,10 @@ export const ACCOUNT_PARAM_KEYS = ['account', 'accountId'] as const
 export const URL_ACCOUNT_PARAM = ACCOUNT_PARAM_KEYS[0]
 
 /** Where `docs/API.md` states the rule — the anchor every refusal below links to. */
-const DOC_ANCHOR = '#mailbox-access'
+export const MAILBOX_ACCESS_ANCHOR = '#mailbox-access'
 
 /** The stable codes of a refused mailbox designation; `docs/API.md` lists each one. */
-export type AccountInputCode = 'unknown_account_param' | 'account_conflict' | 'account_required'
+export type AccountInputCode = 'unknown_account_param' | 'account_conflict' | 'account_required' | 'invalid_id'
 export type AccountInputRefusal = { code: AccountInputCode; field: string; message: string }
 
 /**
@@ -55,8 +55,28 @@ export type AccountInputRefusal = { code: AccountInputCode; field: string; messa
  * envelope as the neighbouring 422s (`PUT /api/accounts/[id]/search-index`).
  */
 export function refuseAccountInput(req: Request, { code, field, message }: AccountInputRefusal): NextResponse {
-  return NextResponse.json({ error: message, code, field, docs: `${appOrigin(req)}${API_DOC_PATH}${DOC_ANCHOR}` }, { status: 422 })
+  return NextResponse.json({ error: message, code, field, docs: `${appOrigin(req)}${API_DOC_PATH}${MAILBOX_ACCESS_ANCHOR}` }, { status: 422 })
 }
+
+/**
+ * `?accountId=` in a URL. The gate raises it for a key (before the route) and the
+ * mail-reading routes raise it for a session (`lib/apiInput.ts`): ONE code, ONE
+ * message, ONE link, whoever answers.
+ */
+export const unknownAccountParam = (key: string): AccountInputRefusal =>
+  ({ code: 'unknown_account_param', field: key, message: `unknown URL parameter ${key}: name the mailbox with ${URL_ACCOUNT_PARAM}` })
+
+/** A value echoed back in a message is bounded: the caller sent it, the log line should not carry a novel. */
+export const quote = (value: string) => `\`${value.length > 80 ? `${value.slice(0, 77)}...` : value}\``
+
+/**
+ * A mailbox designation that is not a UUID (an e-mail address, `None`). Refused HERE,
+ * before any SQL: the gate used to hand the raw value to `keyReachesAccount`, and
+ * Postgres answered `invalid input syntax for type uuid` — a 500 for a key where a
+ * session got the route's 422 (measured on staging, 2026-12-18). ONE refusal for both.
+ */
+export const invalidAccountId = (field: string, value: string): AccountInputRefusal =>
+  ({ code: 'invalid_id', field, message: `${field} must be a mailbox UUID, got ${quote(value)}` })
 
 /** Who is asking: a user, speaking through a key (`apiKeyId`) or a session (`null`). */
 export type Caller = { id: string; apiKeyId: string | null }
@@ -142,9 +162,7 @@ export async function accountIdFromRequest(req: Request): Promise<{ accountId: s
   for (const key of ACCOUNT_PARAM_KEYS) {
     const value = url.searchParams.get(key)
     if (!value) continue
-    if (key !== URL_ACCOUNT_PARAM) {
-      return { refused: { code: 'unknown_account_param', field: key, message: `unknown URL parameter ${key}: name the mailbox with ${URL_ACCOUNT_PARAM}` } }
-    }
+    if (key !== URL_ACCOUNT_PARAM) return { refused: unknownAccountParam(key) }
     named.push([key, value])
   }
 
@@ -168,6 +186,10 @@ export async function accountIdFromRequest(req: Request): Promise<{ accountId: s
       /* an unreadable body names no mailbox; the route itself will say it is invalid */
     }
   }
+
+  // Shape before agreement: a value that is not a UUID reaches no query, under any name.
+  const malformed = named.find(([, id]) => !isUuid(id))
+  if (malformed) return { refused: invalidAccountId(malformed[0], malformed[1]) }
 
   const first = named[0]
   const other = first && named.find(([, id]) => id !== first[1])

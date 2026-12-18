@@ -9,7 +9,8 @@
  * start and for what the indexer, the search and the mutations send:
  *   CAPABILITY, LOGIN, NAMESPACE-less `LIST "" ""`, LIST, LSUB, STATUS, SELECT/EXAMINE,
  *   UID SEARCH (ALL, SEEN/UNSEEN, FLAGGED/UNFLAGGED, UID set, FROM/TO/CC/SUBJECT/TEXT/BODY,
- *   OR, NOT, parentheses, CHARSET), UID FETCH (UID, FLAGS, INTERNALDATE, RFC822.SIZE,
+ *   OR, NOT, parentheses, CHARSET), UID SORT (REVERSE DATE / DATE, then the same keys — only
+ *   when started with `sort: true`, which also announces `SORT` in CAPABILITY), UID FETCH (UID, FLAGS, INTERNALDATE, RFC822.SIZE,
  *   ENVELOPE, BODYSTRUCTURE — and BODY[...] / RFC822, which answer the synthetic body so
  *   that a bench can PROVE the indexer never asks for them), UID STORE, EXPUNGE / UID
  *   EXPUNGE, UID COPY / UID MOVE, CREATE / RENAME / DELETE, NOOP, CLOSE, LOGOUT. Literal arguments (`{n}`) are
@@ -105,7 +106,7 @@ function tokenize(line) {
 }
 const str = t => (typeof t === 'string' ? t : t?.str ?? '')
 
-export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-secret', folders = {} } = {}) {
+export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-secret', folders = {}, sort = false } = {}) {
   const log = []
   const connections = []
   let nextValidity = 1000
@@ -167,6 +168,7 @@ export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-s
   }
   const seqOf = (f, m) => [...f.messages].sort((a, b) => a.uid - b.uid).indexOf(m) + 1
 
+  const uidSets = new WeakMap()
   /** Evaluates a SEARCH key list (tokens) against a message. */
   const matches = (f, tokens, m) => {
     let i = 0
@@ -182,7 +184,14 @@ export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-s
         case 'UNFLAGGED': return !m.flags.has('\\Flagged')
         case 'DELETED': return m.flags.has('\\Deleted')
         case 'UNDELETED': return !m.flags.has('\\Deleted')
-        case 'UID': return resolveSet(f, str(tokens[i++])).includes(m)
+        case 'UID': {
+          // Resolved once per SEARCH, not once per message: a 20 000-message folder took 93 s otherwise.
+          const set = str(tokens[i++])
+          let bySet = uidSets.get(tokens)
+          if (!bySet) uidSets.set(tokens, (bySet = new Map()))
+          if (!bySet.has(set)) bySet.set(set, new Set(resolveSet(f, set)))
+          return bySet.get(set).has(m)
+        }
         case 'CHARSET': i += 1; return next()
         case 'OR': { const a = next(); const b = next(); return a || b }
         case 'NOT': return !next()
@@ -252,7 +261,7 @@ export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-s
       const needSelected = () => { if (!selected) { socket.write(`${tag} BAD no mailbox selected\r\n`); return false } return true }
 
       switch (cmd) {
-        case 'CAPABILITY': socket.write('* CAPABILITY IMAP4rev1 UIDPLUS MOVE\r\n'); return ok()
+        case 'CAPABILITY': socket.write(`* CAPABILITY IMAP4rev1 UIDPLUS MOVE${sort ? ' SORT' : ''}\r\n`); return ok()
         case 'NOOP': return ok()
         case 'LOGIN':
           return str(args[0]) === user && str(args[1]) === pass ? ok('logged in') : no('[AUTHENTICATIONFAILED] Authentication failed')
@@ -309,6 +318,20 @@ export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-s
           try { hits = selected.messages.filter(m => matches(selected, args, m)) } catch (err) { return socket.write(`${tag} BAD ${err.message}\r\n`) }
           const ids = hits.sort((a, b) => a.uid - b.uid).map(m => (byUid ? m.uid : seqOf(selected, m)))
           socket.write(`* SEARCH${ids.length ? ' ' + ids.join(' ') : ''}\r\n`)
+          return ok()
+        }
+        case 'SORT': {
+          // RFC 5256: `SORT (criteria) charset keys`. DATE is the sent date; ties keep sequence order.
+          if (!sort) return socket.write(`${tag} BAD SORT not supported\r\n`)
+          if (!needSelected()) return
+          const criteria = (Array.isArray(args[0]) ? args[0] : [args[0]]).map(t => str(t).toUpperCase())
+          if (criteria.join(' ') !== 'REVERSE DATE' && criteria.join(' ') !== 'DATE') return socket.write(`${tag} BAD fake imap: unsupported SORT criteria ${criteria.join(' ')}\r\n`)
+          let hits
+          try { hits = selected.messages.filter(m => matches(selected, args.slice(2), m)) } catch (err) { return socket.write(`${tag} BAD ${err.message}\r\n`) }
+          const sign = criteria[0] === 'REVERSE' ? -1 : 1
+          hits.sort((a, b) => sign * (a.date - b.date) || a.uid - b.uid)
+          const ids = hits.map(m => (byUid ? m.uid : seqOf(selected, m)))
+          socket.write(`* SORT${ids.length ? ' ' + ids.join(' ') : ''}\r\n`)
           return ok()
         }
         case 'FETCH': {
