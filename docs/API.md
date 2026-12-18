@@ -413,17 +413,23 @@ interface HiddenContentReport {
 > The four Bearer-readable routes below (`GET /api/messages`, `/api/messages/[id]`, `/api/messages/search`, `/api/messages/thread`) prefix their response with an `aiSafety` key when the caller uses an API key and the mailbox has the guard on — see [Prompt-injection guard](#prompt-injection-guard).
 
 ### `GET /api/messages?account=&folder=&page=&perPage=&filter=` 🔑 Bearer (`messages:read`)
-Paginated list for one folder. Live IMAP fetch (with `messages_cache` reconciliation on page 1 — see CLAUDE.md's IMAP section), not a DB-only read.
+Paginated list for one folder, **newest sent date first**. Live IMAP fetch (the `messages_cache` reconciliation and the unread count follow page 1 on their own connection — see CLAUDE.md's IMAP section), not a DB-only read.
 
-**Query params**: `account` (id, optional — defaults to the default account), `folder` (default `INBOX`), `page` (default `1`), `perPage` (default `30`), `filter` (`all` | `unread` | `starred`, default `all`).
+**Query params**: `account` (id, optional — defaults to the default account), `folder` (default `INBOX`), `page` (default `1`), `perPage` (default `30`), `filter` (`all` | `unread` | `starred`, default `all`). Any other name is refused in 422 `unknown_param` (see [Errors](#errors)).
 
 **Response** ⚠ non-standard envelope — bare object, not `{ data }`:
 ```ts
-{ messages: Message[]; total: number }
-// on IMAP failure: { error: string; messages: []; total: 0 }, status 500
+{ messages: Message[]; total: number; order: "date" | "arrival" }
+// on a mail-server failure: { error, code, account: { id, email }, folder, docs }, status 502 — see Errors
 // on "no account configured": { messages: []; total: 0, error: 'No account configured' }, status 200
 ```
 Each `Message` also carries `accountId`. Snoozed messages (`snoozed_messages`, not yet woken) are filtered out and `total` is adjusted accordingly.
+
+**`order`** says how the page was cut from the folder, so a reader knows what it is looking at:
+- `"date"` — newest sent date first (the `Date` header, the internal date when it is missing). Served from the local search index when the mailbox has one and the folder is complete (`search_index_folders.complete`; the messages that arrived since the indexer's last round lead the page, newest first, then the index by date), else by the server's `SORT (REVERSE DATE)` when it announces the `SORT` capability (RFC 5256 — Dovecot, Gmail, IONOS do).
+- `"arrival"` — the server's sequence order, newest arrival first: the only order left when the server has no `SORT` and the folder no index. A folder into which other folders were merged then lists a message written in 2023 and moved in yesterday at the top — that is what this value warns about. The `total` and the message fields are the same in both cases.
+
+`filter=unread|starred` follows the same rule (`SORT` when the server has it, else arrival order; the index is not used for a filtered view, its flags being refreshed only by its reconcile). With `sort=priority`, the page is cut as `order` says, then re-ordered by priority score.
 
 ```ts
 interface Message {

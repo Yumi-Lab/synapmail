@@ -26,6 +26,19 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   Les erreurs qui ne viennent pas du serveur de courrier gardent leur 500. Une seule fonction de traduction,
   appelée depuis le `catch` de chaque route. Banc : `scripts/check-imap-failures.mjs` (gestionnaires réels,
   faux serveur IMAP : LOGIN refusé, dossier absent, connexion refusée, connexion coupée après LOGIN).
+- **Une liste de dossier est rendue par date, et le dit** (`listMessages`, lib/imap.ts ; `GET /api/messages`).
+  Mesuré en production : un dossier dans lequel on avait fusionné d'autres dossiers était listé dans l'ordre
+  d'ARRIVÉE (numéros de séquence), un mail de 2023 déplacé la veille apparaissait en tête. Désormais la page est
+  découpée par date d'envoi décroissante : depuis l'index de recherche local quand la boîte en a un et que le
+  dossier est complet (les messages arrivés depuis la dernière passe de l'indexeur ouvrent la page, puis l'index
+  par date ; seuls les UID de la page sont FETCHés), sinon par `UID SORT (REVERSE DATE)` quand le serveur
+  annonce `SORT` (RFC 5256 ; imapflow n'a pas de `sort()`, la commande passe par son `exec`), sinon l'ordre
+  d'arrivée comme avant. La réponse porte un champ ADDITIF `order: "date" | "arrival"` ; mêmes champs de
+  message, même `total`. La page elle-même est rendue dans cet ordre (un serveur répond à un FETCH dans le
+  sien). Les vues `unread`/`starred` suivent la même règle (sans l'index, dont les drapeaux ne sont rafraîchis
+  que par son rapprochement). `docs/API.md` documente `order` ; `docs/openapi.json` porte `order` et les
+  réponses 422 (`CallerError`) et 502 (`MailServerError`) des trois lots. Banc : `scripts/check-list-order.mjs`
+  (deux faux serveurs IMAP, sans et avec `SORT` ; dossier fusionné synthétique ; index ; gestionnaire réel).
 
 ## [Unreleased] — fork Yumi-Lab (branche `feat/search-index`) — un index local des en-têtes, par boîte — 2026-12-16
 
