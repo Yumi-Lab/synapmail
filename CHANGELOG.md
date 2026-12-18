@@ -59,6 +59,20 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased] — fork Yumi-Lab — 2026-12-17
+
+### Fixed
+- **Index de recherche : un caractère NUL (U+0000) dans un en-tête bloquait la boîte** (`lib/searchIndexer.ts`).
+  Mesuré en production sur 38 boîtes indexées : 2 restaient figées, `last_error` = « unsupported Unicode
+  escape sequence ». Un nom, une adresse, un objet ou un nom de pièce jointe portant U+0000 faisait refuser
+  par PostgreSQL (`jsonb` n'admet pas `\u0000`) le LOT ENTIER d'enveloppes, à chaque tour, et la boîte
+  n'avançait plus jamais. Le caractère est retiré de toute valeur texte à l'unique endroit où les lignes
+  d'index sont construites (`rowOf`) — jamais en aval, jamais en sautant le message : un NUL n'a aucun sens
+  dans un en-tête, la recherche n'y perd rien. Banc `scripts/check-search-indexer.mjs` bras M, sur faux
+  serveur IMAP dont une enveloppe porte U+0000 dans chaque champ texte : rouge avant (erreur Postgres,
+  boîte bloquée, message suivant non indexé), vert après (message indexé et trouvé par le reste de son
+  objet, le lot suivant avance, aucune erreur) ; le contrôle négatif rougit sans le retrait.
+
 ## [Unreleased] — fork Yumi-Lab (branche `feat/search-index`) — un index local des en-têtes, par boîte — 2026-12-16
 
 ### Résumé

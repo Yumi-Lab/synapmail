@@ -76,10 +76,18 @@ type IndexRow = {
 const addressText = (list: ReadonlyArray<{ name?: string; address?: string }> | undefined): string =>
   (list ?? []).map(a => (a.name ? `${a.name} <${a.address ?? ''}>` : a.address ?? '')).join(', ')
 
+/**
+ * Postgres stores neither U+0000 in `text` nor `\u0000` in `jsonb`: one such header
+ * (seen in production) made the whole batch fail every round and froze the mailbox. A
+ * NUL means nothing in a header, so the rows are built without it.
+ */
+const withoutNul = (row: IndexRow): IndexRow =>
+  Object.fromEntries(Object.entries(row).map(([k, v]) => [k, typeof v === 'string' ? v.replace(/\u0000/g, '') : v])) as IndexRow
+
 function rowOf(msg: FetchMessageObject): IndexRow {
   const env = msg.envelope
   const structure = msg.bodyStructure as unknown as Record<string, unknown> | undefined
-  return {
+  return withoutNul({
     uid: Number(msg.uid),
     message_id: env?.messageId ?? null,
     date: messageDate(env?.date, msg.internalDate) || null,
@@ -94,7 +102,7 @@ function rowOf(msg: FetchMessageObject): IndexRow {
     has_attachments: detectAttachments(structure),
     attachment_names: attachmentNames(structure).join(', '),
     in_reply_to: env?.inReplyTo ?? null,
-  }
+  })
 }
 
 /** Fetches the envelopes of a UID range, keeping only `uid > afterUid` (the `n:*` quirk). */
