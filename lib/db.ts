@@ -5,7 +5,7 @@ import { ACTIVE_SHARE_SQL } from '@/lib/accountAccess'
 import { FILING_SOURCES, OCR_STATUSES, OCR_STATUS_PENDING, PATTERN_KINDS } from '@/lib/ged/model'
 import { BULK_STATES, ENGINES, HUMAN_SOURCE, PAUSE_REASONS, TAG_SOURCES } from '@/lib/tagging/engine'
 import { DELIVERY_STATUSES, ERROR_MAX, WEBHOOK_NAME_MAX } from '@/lib/webhooks'
-import { SEARCH_INDEX_ATTACHMENTS_SQL, SEARCH_INDEX_FIELD_SQL, SEARCH_INDEX_RAW_ADDRESSES_SQL, TRIGRAM_EXTENSION } from '@/lib/searchIndexFields'
+import { SEARCH_INDEX_RAW_ADDRESSES_SQL, SEARCH_INDEX_TRIGRAM_SQL, TRIGRAM_EXTENSION } from '@/lib/searchIndexFields'
 import { DEFAULT_QUESTIONS, GED_GROUP, RETIRED_DEFAULT_IDS, defaultQuestionColumns } from '@/lib/tagging/questions'
 
 const pool = new Pool({
@@ -1210,8 +1210,7 @@ export async function initDb(): Promise<void> {
     console.warn(`[db] search index unavailable: CREATE EXTENSION ${TRIGRAM_EXTENSION} refused: ${String(err)}`)
   }
   if (await trigramAvailable()) {
-    const searched = { ...SEARCH_INDEX_FIELD_SQL, attachments: SEARCH_INDEX_ATTACHMENTS_SQL, raw_addresses: SEARCH_INDEX_RAW_ADDRESSES_SQL }
-    for (const [field, expression] of Object.entries(searched)) {
+    for (const [field, expression] of Object.entries(SEARCH_INDEX_TRIGRAM_SQL)) {
       await query(`CREATE INDEX IF NOT EXISTS search_index_${field}_trgm_idx ON search_index USING GIN (${expression} gin_trgm_ops)`)
     }
   }
