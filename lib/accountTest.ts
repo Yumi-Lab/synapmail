@@ -226,8 +226,14 @@ export async function resolveTestPassword(
   return { decision, password: null, connection: null }
 }
 
-/** The two common failures, translated into a CAUSE instead of the raw server error. */
+/** The common failures, translated into a CAUSE instead of the raw server error. */
 export const TEST_FAILURE = {
+  /**
+   * The host refused the ACCOUNT password because it wants an application-specific one
+   * (Gmail with 2-step verification, and any provider using the same wording). Told apart
+   * from `credentials` so the person is sent to create that password, not to retype this one.
+   */
+  APP_PASSWORD: 'app_password',
   /** The host answered, and it refused the credentials. */
   CREDENTIALS: 'credentials',
   /** The host did not answer: name not found, port closed, timeout exceeded. */
@@ -240,9 +246,16 @@ export type TestFailure = (typeof TEST_FAILURE)[keyof typeof TEST_FAILURE]
 
 /**
  * Patterns read in the messages actually returned by servers and libraries:
- * `535 Invalid login` (SMTP), `Invalid credentials` / `AUTHENTICATIONFAILED` (IMAP) for
- * the refusal; `ENOTFOUND` / `ECONNREFUSED` / `ETIMEDOUT` for unreachable.
+ * `[ALERT] Application-specific password required` (IMAP) / `534-5.7.9 … InvalidSecondFactor`
+ * (SMTP) for the app-password demand; `535 Invalid login` (SMTP), `Invalid credentials` /
+ * `AUTHENTICATIONFAILED` (IMAP) for the refusal; `ENOTFOUND` / `ECONNREFUSED` / `ETIMEDOUT`
+ * for unreachable.
  */
+const APP_PASSWORD_PATTERNS = [
+  /application-specific password required/i,
+  /\b534[- ]5\.7\.9\b/,
+  /InvalidSecondFactor/,
+]
 const CREDENTIAL_PATTERNS = [
   /\b535\b/,
   /\b(authenticationfailed|authentication failed)\b/i,
@@ -255,8 +268,40 @@ const UNREACHABLE_PATTERNS = [
   /getaddrinfo/i,
 ]
 
-export function classifyTestFailure(message: string): TestFailure {
-  if (CREDENTIAL_PATTERNS.some(p => p.test(message))) return TEST_FAILURE.CREDENTIALS
-  if (UNREACHABLE_PATTERNS.some(p => p.test(message))) return TEST_FAILURE.UNREACHABLE
+/**
+ * What a raw error carries that is worth reading. Measured 18/12/2026 on a Gmail mailbox:
+ * imapflow throws `message = 'Command failed'` and keeps the server's words in `response`
+ * (`login.js` / `authenticate.js`, plus `authenticationFailed = true` and `serverResponseCode`);
+ * nodemailer keeps them in `message` and `response`. Reading `message` alone threw away the
+ * only part that named the cause.
+ */
+type RawFailure = {
+  message?: unknown
+  response?: unknown
+  responseText?: unknown
+  serverResponseCode?: unknown
+  code?: unknown
+  authenticationFailed?: unknown
+}
+
+const asRawFailure = (e: unknown): RawFailure =>
+  e !== null && typeof e === 'object' ? (e as RawFailure) : { message: e }
+
+/** Every string field of the raw error, joined — the text the patterns are read against. */
+const testFailureText = (e: unknown): string => {
+  const raw = asRawFailure(e)
+  return [raw.message, raw.response, raw.responseText, raw.serverResponseCode, raw.code]
+    .filter((v): v is string => typeof v === 'string')
+    .join(' ')
+}
+
+/** Accepts the RAW error (object) or a bare message: the most precise cause wins. */
+export function classifyTestFailure(e: unknown): TestFailure {
+  const text = testFailureText(e)
+  if (APP_PASSWORD_PATTERNS.some(p => p.test(text))) return TEST_FAILURE.APP_PASSWORD
+  if (asRawFailure(e).authenticationFailed === true || CREDENTIAL_PATTERNS.some(p => p.test(text))) {
+    return TEST_FAILURE.CREDENTIALS
+  }
+  if (UNREACHABLE_PATTERNS.some(p => p.test(text))) return TEST_FAILURE.UNREACHABLE
   return TEST_FAILURE.OTHER
 }

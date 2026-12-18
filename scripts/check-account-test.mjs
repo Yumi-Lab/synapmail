@@ -334,20 +334,67 @@ ok('a mailbox row with no port falls back to the usual ports, never to port 0')
 
 console.log('classifyTestFailure — the cause, not the raw server line')
 
-// The two real messages from the production report.
-assert.equal(classifyTestFailure('Invalid login: 535 Authentication credentials invalid'),
-  TEST_FAILURE.CREDENTIALS)
-assert.equal(classifyTestFailure('Command failed: AUTHENTICATIONFAILED'), TEST_FAILURE.CREDENTIALS)
-ok('the two failures seen in production read as "credentials refused"')
+// The errors are fed RAW, exactly as imapflow and nodemailer throw them (shapes measured
+// 18/12/2026 on a Gmail mailbox given the ACCOUNT password instead of an app password):
+// imapflow says only `Command failed` in `message` and puts the server's words in
+// `response`, with `authenticationFailed = true`; nodemailer puts them in `message`.
+// Reading `message` alone filed the Gmail refusal under "other", shown as "connection
+// refused" — the person thought the network was down.
+const imapError = (response, extra = {}) =>
+  Object.assign(new Error('Command failed'), { authenticationFailed: true, response, ...extra })
+const smtpError = (message, extra = {}) =>
+  Object.assign(new Error(message), { code: 'EAUTH', command: 'AUTH PLAIN', ...extra })
 
-assert.equal(classifyTestFailure('getaddrinfo ENOTFOUND imap.example.invalid'),
-  TEST_FAILURE.UNREACHABLE)
-assert.equal(classifyTestFailure('connect ECONNREFUSED 127.0.0.1:993'), TEST_FAILURE.UNREACHABLE)
+const imapAppPassword = imapError(
+  '3 NO [ALERT] Application-specific password required: https://support.google.com/accounts/answer/185833 (Failure)',
+  { serverResponseCode: 'ALERT' }
+)
+const smtpAppPasswordText = '534-5.7.9 Application-specific password required. For more information, go to\n534 5.7.9  https://support.google.com/mail/?p=InvalidSecondFactor'
+const smtpAppPassword = smtpError(`Invalid login: ${smtpAppPasswordText}`,
+  { response: smtpAppPasswordText, responseCode: 534 })
+
+assert.equal(classifyTestFailure(imapAppPassword), TEST_FAILURE.APP_PASSWORD)
+assert.equal(classifyTestFailure(smtpAppPassword), TEST_FAILURE.APP_PASSWORD)
+ok('IMAP and SMTP "application-specific password required" read as "app_password", on both sides')
+
+// Each of the three provider wordings alone is enough — the cause is read from what the
+// server says, never from its host name.
+assert.equal(classifyTestFailure(imapError('1 NO [ALERT] Application-specific password required')),
+  TEST_FAILURE.APP_PASSWORD)
+assert.equal(classifyTestFailure(smtpError('Invalid login: 534-5.7.9 Please log in with your web browser')),
+  TEST_FAILURE.APP_PASSWORD)
+assert.equal(classifyTestFailure(smtpError('Invalid login: 534 5.7.9 https://example.com/?p=InvalidSecondFactor')),
+  TEST_FAILURE.APP_PASSWORD)
+ok('each wording of the app-password refusal is enough on its own, whatever the provider')
+
+// The ordinary refusals, in their real shapes.
+assert.equal(classifyTestFailure(smtpError('Invalid login: 535 Authentication credentials invalid',
+  { response: '535 Authentication credentials invalid', responseCode: 535 })), TEST_FAILURE.CREDENTIALS)
+assert.equal(classifyTestFailure(imapError('2 NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)',
+  { serverResponseCode: 'AUTHENTICATIONFAILED' })), TEST_FAILURE.CREDENTIALS)
+ok('a 535 (SMTP) and an AUTHENTICATIONFAILED in the IMAP response read as "credentials refused"')
+
+// A server that refuses the login without any known wording: imapflow's flag is the proof.
+assert.equal(classifyTestFailure(imapError('2 NO Login failed.')), TEST_FAILURE.CREDENTIALS)
+ok('an IMAP login refused in unknown words still reads as "credentials": the flag says so')
+
+// Network errors keep their Node shape: the cause is in `message` and `code`.
+assert.equal(classifyTestFailure(Object.assign(new Error('getaddrinfo ENOTFOUND imap.example.invalid'),
+  { code: 'ENOTFOUND', syscall: 'getaddrinfo', hostname: 'imap.example.invalid' })), TEST_FAILURE.UNREACHABLE)
+assert.equal(classifyTestFailure(Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:993'),
+  { code: 'ECONNREFUSED', syscall: 'connect', address: '127.0.0.1', port: 993 })), TEST_FAILURE.UNREACHABLE)
 assert.equal(classifyTestFailure('Timed out while connecting'), TEST_FAILURE.UNREACHABLE)
 ok('a host that never answered reads as "unreachable", a different thing to fix')
 
-// Anything unrecognised must NOT be dressed up as one of the two known causes.
+// Anything unrecognised must NOT be dressed up as one of the known causes.
+assert.equal(classifyTestFailure(new Error('self signed certificate in chain')), TEST_FAILURE.OTHER)
 assert.equal(classifyTestFailure('self signed certificate in chain'), TEST_FAILURE.OTHER)
+assert.equal(classifyTestFailure(undefined), TEST_FAILURE.OTHER)
 ok('an unrecognised failure stays "other" rather than being filed wrongly')
+
+// The precise cause wins: an app-password refusal also carries the credentials flag.
+assert.equal(imapAppPassword.authenticationFailed, true)
+assert.notEqual(TEST_FAILURE.APP_PASSWORD, TEST_FAILURE.CREDENTIALS)
+ok('"app_password" is its own cause, chosen before the generic "credentials"')
 
 console.log('check-account-test: OK')
