@@ -30,15 +30,21 @@
  *      fail the mutation (logged, left to the reconcile).
  *   J. UNREACHABLE — a mailbox whose login is refused is recorded (`last_error`, status
  *      `error`) and does not stop the next mailbox of the same round; fixed, it clears.
+ *   M. NUL IN A HEADER — a message whose subject, sender name, recipient names and
+ *      attachment name carry U+0000 (seen in production: Postgres refuses `\u0000` in
+ *      jsonb, the whole batch was rejected every round and the mailbox never advanced)
+ *      is indexed without the character, found by the rest of its subject, the message
+ *      after it is indexed too and the mailbox shows no error.
  *   K. DISABLE — switching off leaves zero rows; the next round opens no connection to it.
  *
  *   node --experimental-strip-types scripts/check-search-indexer.mjs
  *   node --experimental-strip-types scripts/check-search-indexer.mjs --negative
  *
  * NEGATIVE CONTROL (`--negative`): the indexer is loaded from a COPY of lib/searchIndexer.ts
- * where (1) the fetch query also asks for the message source and (2) the `uid > last_uid`
- * filter is removed. B and E MUST turn red. What it proves: those arms are sensitive to a
- * body fetch and to the quirk. What it does NOT prove: the other arms against other builds.
+ * where (1) the fetch query also asks for the message source, (2) the `uid > last_uid`
+ * filter is removed and (3) U+0000 is no longer stripped from the rows. B, E and M MUST
+ * turn red. What it proves: those arms are sensitive to a body fetch, to the quirk and to
+ * a NUL reaching Postgres. What it does NOT prove: the other arms against other builds.
  */
 import './alias-resolver.mjs'
 import crypto from 'node:crypto'
@@ -73,7 +79,7 @@ process.on('unhandledRejection', err => { unhandled += 1; console.error('unhandl
 
 // After `alias-resolver`, never before: a STATIC import resolves before the hook is set.
 const { encrypt } = await import('../lib/encrypt.ts')
-const { getSearchIndexStatus, setSearchIndexEnabled } = await import('../lib/searchIndex.ts')
+const { getSearchIndexStatus, searchIndexFolders, setSearchIndexEnabled } = await import('../lib/searchIndex.ts')
 const imapLib = await import('../lib/imap.ts')
 
 // The indexer under test: the real module, or a copy with the body fetched and the quirk filter removed.
@@ -84,10 +90,12 @@ if (NEGATIVE) {
   let source = readFileSync(INDEXER_URL, 'utf8')
   const query = /size: true \} as const/
   const filter = /^.*uid <= afterUid.*\n/m
-  if (!query.test(source) || !filter.test(source)) harness('cannot find the fetch query or the quirk filter in lib/searchIndexer.ts')
+  const nul = /\.replace\(\/\\u0000\/g, ''\)/
+  if (!query.test(source) || !filter.test(source) || !nul.test(source)) harness('cannot find the fetch query, the quirk filter or the NUL stripping in lib/searchIndexer.ts')
   source = source
     .replace(query, 'size: true, source: true } as const')
     .replace(filter, '')
+    .replace(nul, '')
     .replace(/from '\.\/(\w+)'/g, (_, mod) => `from '${new URL(`../lib/${mod}.ts`, import.meta.url).href}'`)
   tmp = mkdtempSync(join(tmpdir(), 'sidx-negative-'))
   const file = join(tmp, 'searchIndexer.ts')
@@ -326,6 +334,29 @@ try {
   await processSearchIndex()
   check('J3 once reachable, the error clears and the rows arrive', (await getSearchIndexStatus(broken.id)).error === null && await count(broken.id) > 0)
 
+  // ── M. NUL in a header ─────────────────────────────────────────────────────────────
+  console.log('M. a header carrying U+0000')
+  const NUL = '\u0000'
+  const nulMsg = imap.append('INBOX', {
+    subject: `Devis${NUL} n°77 ${NUL}urgent`,
+    from: { name: `Ser${NUL}vice`, address: 'service@bench.invalid' },
+    to: [{ name: `Jean${NUL} Dupont`, address: 'jean@bench.invalid' }],
+    cc: [{ name: `Co${NUL}pie`, address: 'cc@bench.invalid' }],
+    attachments: [`devis${NUL}.pdf`],
+  })
+  const afterNul = imap.append('INBOX', { subject: 'after the NUL one' })
+  await processSearchIndex()
+  const rNul = await row(account.id, 'INBOX', nulMsg.uid)
+  check('M1 the message is indexed, every text field without the NUL character',
+    rNul?.subject === 'Devis n°77 urgent' && rNul.from_name === 'Service' && rNul.to_text === 'Jean Dupont <jean@bench.invalid>'
+      && rNul.cc_text === 'Copie <cc@bench.invalid>' && rNul.attachment_names === 'devis.pdf',
+    JSON.stringify(rNul ?? null))
+  const hits = await searchIndexFolders(account.id, ['INBOX'], ['n°77', 'urgent'])
+  check('M2 it is found by the rest of its subject', hits.get('INBOX').messages.some(m => Number(m.uid) === nulMsg.uid), JSON.stringify([...hits.get('INBOX').messages.map(m => m.uid)]))
+  check('M3 the batch went through: the message after it is indexed too', (await row(account.id, 'INBOX', afterNul.uid))?.subject === 'after the NUL one')
+  const stNul = await getSearchIndexStatus(account.id)
+  check('M4 the mailbox shows no error and its cursor moved past both', stNul.error === null && Number((await cursor(account.id, 'INBOX')).last_uid) === afterNul.uid, JSON.stringify({ error: stNul.error, cursor: await cursor(account.id, 'INBOX') }))
+
   // ── K. disable ─────────────────────────────────────────────────────────────────────
   console.log('K. disabling')
   await setSearchIndexEnabled(account.id, false)
@@ -344,7 +375,7 @@ try {
 }
 
 if (NEGATIVE) {
-  const expected = ['B1', 'E2']
+  const expected = ['B1', 'E2', 'M1']
   const fell = expected.filter(id => failures.some(f => f.startsWith(id)))
   if (fell.length === expected.length) { console.log(`\nnegative control: ${failures.length} assertion(s) turned red, as expected (${fell.join(', ')})`); process.exit(0) }
   console.error(`\nSILENT NEGATIVE CONTROL: expected ${expected.join(', ')} to fall, got ${failures.join(', ') || 'nothing'}`)
