@@ -8,6 +8,25 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased] — fork Yumi-Lab — 2026-12-18
 
 ### Fixed
+- **Test d'une boîte : « mot de passe d'application requis » au lieu de « connexion refusée »**
+  (`lib/accountTest.ts`, `lib/accountProbe.ts`, `app/(app)/settings/accounts/AccountWizard.tsx`, locales).
+  Mesuré le 18/12/2026 sur une vraie boîte Gmail ajoutée avec le mot de passe du compte : l'assistant affichait
+  IMAP « le serveur a refusé la connexion » et SMTP « le serveur a refusé ces identifiants », alors que les deux
+  serveurs disaient exactement la cause (`[ALERT] Application-specific password required` côté IMAP,
+  `534-5.7.9 … InvalidSecondFactor` côté SMTP). Cause : `probeConnection` ne passait au classement que
+  `e.message` — pour imapflow c'est « Command failed », le texte du serveur vit dans `response` et le refus dans
+  `authenticationFailed`. Désormais `classifyTestFailure` reçoit l'erreur BRUTE (IMAP et SMTP, une seule lecture :
+  `message` + `response` + `responseText` + `serverResponseCode` + `code`, drapeau `authenticationFailed` ⇒
+  identifiants refusés) et connaît la cause `app_password`, testée avant `credentials`, par les motifs du serveur
+  (tout fournisseur qui les renvoie l'obtient, pas un test sur `gmail.com`). Affichage : phrase
+  `testFailure.app_password` en / fr / zh ; dans l'assistant, le lien « Créer un mot de passe d'application → »
+  du fournisseur (déjà connu du bloc d'information) est réutilisé sous le résultat du test. Ce bloc, en dur en
+  français, passe par i18n (`appPasswordRequired`, `providerInfo`, `appPassword`, `providerHint.*`,
+  `providerHintLink.*`). Pas de changement de route ni de forme de réponse : seule la valeur `app_password`
+  s'ajoute à `imap.error` / `smtp.error` de `POST /api/accounts/test`. Banc `scripts/check-account-test.mjs`
+  (branché dans `verify.sh`) : erreurs synthétiques de la forme mesurée (le faux cas `'Command failed:
+  AUTHENTICATIONFAILED'` supprimé), rouge avant, vert après ; et chaque cause doit avoir sa phrase dans chaque
+  locale.
 - **Index de recherche : en-tête d'adresse mal formé lu partiellement** (`lib/searchIndexer.ts`, `lib/db.ts`,
   `lib/searchIndexFields.ts`, `lib/searchIndex.ts`). Mesuré sur le staging après le correctif ci-dessous :
   pour « gmail », IONOS 2 316 / index 2 283, 33 manqués, tous des formulaires web dont l'en-tête `From` a la

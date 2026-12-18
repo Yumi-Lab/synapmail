@@ -8,6 +8,7 @@ import { PasswordInput } from '@/components/ui/PasswordInput'
 import { Label } from '@/components/ui/label'
 import { ArrowLeft, Wifi, Info } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { TEST_FAILURE } from '@/lib/accountTest'
 
 // ── Vrais logos brand SVG ────────────────────────────────────────────────────
 
@@ -113,7 +114,8 @@ interface ProviderConfig {
   domains: string[]
   imapHost: string; imapPort: number; imapSecure: boolean
   smtpHost: string; smtpPort: number; smtpSecure: boolean
-  hint?: string; hintLink?: string; hintLinkLabel?: string
+  /** `hint` and `hintLink.label` are i18n keys under `settings.accounts`. */
+  hint?: string; hintLink?: { href: string; label: string }
   requiresAppPassword?: boolean; needsManualServers?: boolean
   Logo: React.ComponentType
   hoverClass: string
@@ -127,9 +129,8 @@ const PROVIDERS: Record<ProviderKey, ProviderConfig> = {
     imapHost: 'imap.gmail.com', imapPort: 993, imapSecure: true,
     smtpHost: 'smtp.gmail.com', smtpPort: 587, smtpSecure: false,
     requiresAppPassword: true,
-    hint: 'Gmail requiert un mot de passe d\'application, pas votre mot de passe habituel.',
-    hintLink: 'https://myaccount.google.com/apppasswords',
-    hintLinkLabel: 'Créer un mot de passe d\'application →',
+    hint: 'providerHint.gmail',
+    hintLink: { href: 'https://myaccount.google.com/apppasswords', label: 'providerHintLink.gmail' },
     Logo: GmailLogo,
     hoverClass: 'hover:border-red-400/50 hover:shadow-red-500/10',
   },
@@ -149,9 +150,8 @@ const PROVIDERS: Record<ProviderKey, ProviderConfig> = {
     imapHost: 'imap.mail.yahoo.com', imapPort: 993, imapSecure: true,
     smtpHost: 'smtp.mail.yahoo.com', smtpPort: 587, smtpSecure: false,
     requiresAppPassword: true,
-    hint: 'Yahoo requiert un mot de passe d\'application.',
-    hintLink: 'https://login.yahoo.com/account/security',
-    hintLinkLabel: 'Gérer les mots de passe →',
+    hint: 'providerHint.yahoo',
+    hintLink: { href: 'https://login.yahoo.com/account/security', label: 'providerHintLink.yahoo' },
     Logo: YahooLogo,
     hoverClass: 'hover:border-purple-400/50 hover:shadow-purple-500/10',
   },
@@ -162,9 +162,8 @@ const PROVIDERS: Record<ProviderKey, ProviderConfig> = {
     imapHost: 'imap.mail.me.com', imapPort: 993, imapSecure: true,
     smtpHost: 'smtp.mail.me.com', smtpPort: 587, smtpSecure: false,
     requiresAppPassword: true,
-    hint: 'iCloud requiert un mot de passe spécifique à l\'application.',
-    hintLink: 'https://appleid.apple.com',
-    hintLinkLabel: 'Gérer sur Apple ID →',
+    hint: 'providerHint.icloud',
+    hintLink: { href: 'https://appleid.apple.com', label: 'providerHintLink.icloud' },
     Logo: ICloudLogo,
     hoverClass: 'hover:border-sky-400/50 hover:shadow-sky-500/10',
   },
@@ -174,7 +173,7 @@ const PROVIDERS: Record<ProviderKey, ProviderConfig> = {
     domains: ['proton.me', 'protonmail.com', 'pm.me', 'protonmail.ch'],
     imapHost: '127.0.0.1', imapPort: 1143, imapSecure: false,
     smtpHost: '127.0.0.1', smtpPort: 1025, smtpSecure: false,
-    hint: 'Proton Mail requiert le Proton Bridge installé sur ce serveur.',
+    hint: 'providerHint.proton',
     Logo: ProtonLogo,
     hoverClass: 'hover:border-violet-400/50 hover:shadow-violet-500/10',
   },
@@ -185,7 +184,7 @@ const PROVIDERS: Record<ProviderKey, ProviderConfig> = {
     imapHost: '', imapPort: 993, imapSecure: true,
     smtpHost: '', smtpPort: 587, smtpSecure: false,
     needsManualServers: true,
-    hint: 'Renseignez les serveurs fournis par votre opérateur ou hébergeur.',
+    hint: 'providerHint.ovh',
     Logo: FranceLogo,
     hoverClass: 'hover:border-red-300/50 hover:shadow-red-400/10',
   },
@@ -289,6 +288,13 @@ export function AccountWizard({ onSave, onCancel, saving }: Props) {
     await onSave({ name: accountName || email.split('@')[0], email, imapHost, imapPort: parseInt(imapPort), imapSecure, smtpHost, smtpPort: parseInt(smtpPort), smtpSecure, username: email, password, isDefault: false })
   }
 
+  /** The provider's own "create an application password" page — the single source of that link. */
+  const HintLink = ({ className }: { className: string }) => selectedProvider?.hintLink ? (
+    <a href={selectedProvider.hintLink.href} target="_blank" rel="noopener noreferrer" className={className}>
+      {t(selectedProvider.hintLink.label)}
+    </a>
+  ) : null
+
   const TestResultBlock = () => testResult ? (
     <div className="rounded-xl border border-border bg-muted/30 p-4 space-y-2">
       {(['imap', 'smtp'] as const).map(proto => {
@@ -304,6 +310,9 @@ export function AccountWizard({ onSave, onCancel, saving }: Props) {
                 (`lib/accountTest.ts`) : elle se lit par la MEME cle que l'ecran d'edition,
                 sinon la creation afficherait le code nu « unreachable ». */}
             {!r.ok && <span className="text-xs opacity-70 truncate">{t(`testFailure.${r.error}`)}</span>}
+            {!r.ok && r.error === TEST_FAILURE.APP_PASSWORD && (
+              <HintLink className="text-xs font-semibold underline underline-offset-2 shrink-0" />
+            )}
           </div>
         )
       })}
@@ -383,15 +392,10 @@ export function AccountWizard({ onSave, onCancel, saving }: Props) {
             <Info className="w-5 h-5 shrink-0 mt-0.5 text-amber-500" />
             <div className="text-sm">
               <p className="font-semibold text-amber-700 dark:text-amber-300">
-                {selectedProvider.requiresAppPassword ? 'Mot de passe d\'application requis' : 'Information'}
+                {t(selectedProvider.requiresAppPassword ? 'appPasswordRequired' : 'providerInfo')}
               </p>
-              <p className="text-amber-700/80 dark:text-amber-300/80 mt-0.5">{selectedProvider.hint}</p>
-              {selectedProvider.hintLink && (
-                <a href={selectedProvider.hintLink} target="_blank" rel="noopener noreferrer"
-                  className="mt-2 inline-block font-semibold text-amber-700 dark:text-amber-300 underline underline-offset-2">
-                  {selectedProvider.hintLinkLabel}
-                </a>
-              )}
+              <p className="text-amber-700/80 dark:text-amber-300/80 mt-0.5">{t(selectedProvider.hint)}</p>
+              <HintLink className="mt-2 inline-block font-semibold text-amber-700 dark:text-amber-300 underline underline-offset-2" />
             </div>
           </div>
         )}
@@ -408,7 +412,7 @@ export function AccountWizard({ onSave, onCancel, saving }: Props) {
             <Input type="email" value={email} onChange={e => setEmail(e.target.value)} onBlur={handleEmailBlur} placeholder="vous@exemple.com" autoFocus className="h-11" />
           </div>
           <div className="col-span-2 space-y-2">
-            <Label>{selectedProvider.requiresAppPassword ? 'Mot de passe d\'application' : 'Mot de passe'}</Label>
+            <Label>{t(selectedProvider.requiresAppPassword ? 'appPassword' : 'password')}</Label>
             <PasswordInput value={password} onChange={e => setPassword(e.target.value)} className="h-11" />
           </div>
         </div>
@@ -440,7 +444,7 @@ export function AccountWizard({ onSave, onCancel, saving }: Props) {
         {selectedProvider?.hint && (
           <div className="flex gap-3 p-4 rounded-xl bg-amber-500/10 border border-amber-500/20">
             <Info className="w-5 h-5 shrink-0 mt-0.5 text-amber-500" />
-            <p className="text-sm text-amber-700 dark:text-amber-300">{selectedProvider.hint}</p>
+            <p className="text-sm text-amber-700 dark:text-amber-300">{t(selectedProvider.hint)}</p>
           </div>
         )}
 

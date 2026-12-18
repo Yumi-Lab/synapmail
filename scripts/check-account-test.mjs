@@ -15,6 +15,9 @@
  *   node --experimental-strip-types scripts/check-account-test.mjs
  */
 import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   DEFAULT_IMAP_PORT,
   DEFAULT_SMTP_PORT,
@@ -396,5 +399,17 @@ ok('an unrecognised failure stays "other" rather than being filed wrongly')
 assert.equal(imapAppPassword.authenticationFailed, true)
 assert.notEqual(TEST_FAILURE.APP_PASSWORD, TEST_FAILURE.CREDENTIALS)
 ok('"app_password" is its own cause, chosen before the generic "credentials"')
+
+// Every cause is read by the client as `settings.accounts.testFailure.<cause>`: a cause
+// without its sentence would be shown as the raw key (`app_password`) in every language.
+const LOCALES_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'locales')
+for (const file of readdirSync(LOCALES_DIR).filter(f => f.endsWith('.json'))) {
+  const sentences = JSON.parse(readFileSync(join(LOCALES_DIR, file), 'utf8')).settings.accounts.testFailure
+  for (const cause of Object.values(TEST_FAILURE)) {
+    assert.equal(typeof sentences[cause], 'string', `${file}: settings.accounts.testFailure.${cause} is missing`)
+    assert.ok(sentences[cause].trim(), `${file}: settings.accounts.testFailure.${cause} is empty`)
+  }
+}
+ok('every cause has its sentence in every locale: the client never shows a raw key')
 
 console.log('check-account-test: OK')
