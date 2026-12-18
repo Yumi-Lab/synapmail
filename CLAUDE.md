@@ -98,8 +98,10 @@ app/
     messages/[id]/attachment/[partId]/route.ts  # GET download or inline (?inline=true)
     focus/route.ts              # GET light "à traiter" list (reading-pane empty state; shares lib/focus.ts with dashboard)
     invites/[token]/route.ts    # GET invite preview / POST accept (set name+password, activates the pending user) — public, no auth
-    oauth/microsoft/route.ts    # GET initiate OAuth2 flow
+    oauth/microsoft/route.ts    # GET initiate OAuth2 flow (404 when MICROSOFT_CLIENT_ID/SECRET unset)
     oauth/microsoft/callback/route.ts           # GET OAuth2 callback + token exchange
+    oauth/google/route.ts       # GET initiate Google OAuth2 flow (404 when GOOGLE_CLIENT_ID/SECRET unset)
+    oauth/google/callback/route.ts              # GET Google callback — creates a Gmail mailbox with oauth_provider='google'
     pgp/contacts/route.ts       # GET list (+?emails= filter) / POST import a contact's PGP public key
     pgp/contacts/[id]/route.ts  # DELETE remove a contact key
     pgp/me/route.ts             # GET / PUT the user's own PGP public key (server copy — never the private key)
@@ -169,7 +171,11 @@ lib/
   focus.ts                      # "À traiter" heuristic — scoreFocus() + getFocusItems() (shared by /api/dashboard + /api/focus)
   i18n.ts                       # next-intl server config
   imap.ts                       # imapflow wrapper — connect, list, fetch, bulk ops, attachments
-  msOAuth.ts                    # Microsoft OAuth2 token refresh
+  oauth.ts                      # OAuth2 for mailboxes — provider table (authorize/exchange/refresh), configuredOAuthProviders(), freshAccessToken() shared by imap.ts + smtp.ts
+  oauthFlow.ts                  # startOAuth()/finishOAuth() shared by every app/api/oauth/<provider> route pair
+  oauthProviders.ts             # Client-safe provider ids + oauthStartPath()
+  msOAuth.ts                    # Microsoft entry of the OAuth table (endpoints, scopes, hosts)
+  googleOAuth.ts                # Google entry of the OAuth table
   pgp/
     crypto.ts                   # openpgp.js wrapper — dynamic `import('openpgp')` inside each fn (no top-level import, no server-side import)
     keystore.ts                 # Browser IndexedDB — the private key is generated here and never leaves it

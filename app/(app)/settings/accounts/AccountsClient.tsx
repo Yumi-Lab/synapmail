@@ -2,12 +2,13 @@
 
 import { useState, useEffect } from 'react'
 import { useTranslations } from 'next-intl'
-import { useAppName } from '@/components/providers'
+import { useAppName, useOAuthProviders } from '@/components/providers'
 import useSWR from 'swr'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { PasswordInput } from '@/components/ui/PasswordInput'
 import { TEST_DECISION, hasSubmittedPassword } from '@/lib/accountTest'
+import { isOAuthProvider, oauthStartPath } from '@/lib/oauthProviders'
 import { Label } from '@/components/ui/label'
 import { Plus, Pencil, Trash2, Wifi, Mail, Share2 } from 'lucide-react'
 import { RowMenu, ContextMenuItem, ContextMenuSeparator, MENU_ICON } from '@/components/ui/ContextMenu'
@@ -45,6 +46,7 @@ export function AccountsClient({ initialError, initialSuccess }: Props) {
   const t = useTranslations('settings.accounts')
   // Le produit se renomme (lot F1) : le sous-titre lit le nom RÉGLÉ, jamais « Synapmail » écrit en dur.
   const appName = useAppName()
+  const oauthProviders = useOAuthProviders()
   const tShared = useTranslations('settings.accounts.receivedShares')
   const { data: accountsData, mutate } = useSWR<{ data: EmailAccount[] }>('/api/accounts', fetcher)
   // Credentials/sharing management is owner-only — accounts shared with this user
@@ -75,8 +77,8 @@ export function AccountsClient({ initialError, initialSuccess }: Props) {
   const [leavingId, setLeavingId] = useState<string | null>(null)
 
   useEffect(() => {
-    if (initialSuccess === 'microsoft') {
-      setSuccess('Compte Microsoft connecté avec succès.')
+    if (isOAuthProvider(initialSuccess)) {
+      setSuccess(t(`oauthConnected.${initialSuccess}`))
       mutate()
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
@@ -253,7 +255,7 @@ export function AccountsClient({ initialError, initialSuccess }: Props) {
         <p className="mb-4 text-xs text-muted-foreground">{t('promptGuardDesc')}</p>
 
         <div className="mb-4 flex flex-wrap gap-2">
-          <a href="/api/oauth/microsoft">
+          {oauthProviders.includes('microsoft') && <a href={oauthStartPath('microsoft')}>
             <Button size="sm" variant="outline" className="gap-1.5">
               <svg className="w-4 h-4" viewBox="0 0 21 21" fill="none">
                 <rect x="1" y="1" width="9" height="9" fill="#f25022"/>
@@ -263,7 +265,7 @@ export function AccountsClient({ initialError, initialSuccess }: Props) {
               </svg>
               Microsoft / Outlook
             </Button>
-          </a>
+          </a>}
           <Button onClick={() => { setError(''); setMode('add') }} size="sm" className="gap-1.5">
             <Plus className="w-4 h-4" /> {t('add')}
           </Button>

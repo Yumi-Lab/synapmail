@@ -7,7 +7,64 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased] — fork Yumi-Lab — 2026-12-18
 
+### Added
+- **Assistant « Ajouter un compte » : bouton « Se connecter avec Google » (OAuth2 officiel)** (`lib/oauth.ts`,
+  `lib/googleOAuth.ts`, `lib/msOAuth.ts`, `lib/oauthFlow.ts`, `lib/oauthProviders.ts`, `app/api/oauth/google/*`,
+  `app/(app)/settings/accounts/AccountWizard.tsx`, `components/providers.tsx`, locales en / fr / zh). Sur le fournisseur
+  Gmail, au-dessus du guidage en 3 étapes (qui reste le repli), un bouton envoie vers la page de consentement Google
+  (`accounts.google.com/o/oauth2/v2/auth`, `access_type=offline` + `prompt=consent`, portée `https://mail.google.com/`) ;
+  le retour crée la boîte `imap.gmail.com:993` / `smtp.gmail.com:465` avec `oauth_provider='google'`, comme Microsoft.
+  Interrupteur `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (`.env.example`, README) : sans les deux, le bouton n'est pas
+  affiché et `GET /api/oauth/google` répond `404 { error, code: 'oauth_provider_not_configured', docs }` en nommant les
+  variables. Le client sait ce qui est configuré par la même voie que le nom de l'instance (`configuredOAuthProviders()`
+  posé par la racine dans le contexte `Providers`) ; le bouton Microsoft de la liste des comptes lit désormais la même
+  liste. Aucun script, police ou image Google chargé : le « G » est un SVG monochrome local, seule la redirection au clic
+  va chez Google. Banc `scripts/check-oauth-providers.mjs` (faux `fetch`, aucun réseau) : paramètres exacts des deux URL
+  de consentement, aiguillage du renouvellement, interrupteur, refus 404 et redirection avec cookie d'état.
+- **Assistant « Ajouter un compte » : guidage Gmail en 3 étapes** (`app/(app)/settings/accounts/AccountWizard.tsx`,
+  `lib/accountTest.ts`, locales en / fr / zh). Constat : un utilisateur normal ne pouvait pas ajouter une boîte Gmail —
+  Google refuse le mot de passe du compte à tout logiciel tiers, et le mot de passe d'application exige la validation
+  en deux étapes plus une page cachée. Le bloc « Mot de passe d'application requis » du fournisseur Gmail devient une
+  liste numérotée : (1) activer la validation en deux étapes (lien `myaccount.google.com/signinoptions/twosv`),
+  (2) créer le mot de passe d'application (le lien déjà connu de l'assistant, écrit une seule fois), (3) coller ici
+  les 16 lettres. Les étapes sont une donnée de la définition du fournisseur (`steps`), pas un cas particulier dans
+  le rendu : Yahoo et iCloud gardent leur lien à eux. Google affiche ce mot de passe `xxxx xxxx xxxx xxxx` : pour les
+  fournisseurs à mot de passe d'application, le champ retire les espaces à la saisie (`normalizeAppPassword`), avant
+  le test comme avant l'enregistrement. Textes par i18n (`providerStep.gmail.*`) ; le banc `check-account-test.mjs`
+  vérifie désormais que chaque clé i18n nommée par l'assistant existe dans chaque locale, et que l'URL Google n'est
+  écrite qu'une fois.
+
 ### Fixed
+- **Jeton de renouvellement OAuth jamais effacé** (`lib/oauth.ts`, `lib/oauthFlow.ts`). Une réponse de jeton sans
+  `refresh_token` (échange ou renouvellement, Google ou Microsoft) écrivait `''` dans `oauth_refresh_token` quand la
+  boîte existait déjà : la boîte perdait son jeton et cessait de fonctionner après une heure. La valeur absente est
+  désormais `null`, et les deux UPDATE gardent le jeton stocké (`COALESCE($n, oauth_refresh_token)`) ; un jeton tourné
+  par Microsoft au renouvellement est enregistré. Le cookie d'état du retour OAuth est effacé sur toutes les sorties,
+  y compris `?error=` (il survivait au refus de consentement). Banc `scripts/check-oauth-providers.mjs` (faux `lib/db`
+  enregistreur) : rouge avant, vert après.
+- **Jeton OAuth renouvelé chez le bon fournisseur** (`lib/oauth.ts`, `lib/imap.ts`, `lib/smtp.ts`). `imap.ts` et `smtp.ts`
+  renouvelaient chacun le jeton par le point de terminaison Microsoft quel que soit `oauth_provider` : une boîte Google
+  aurait cessé de fonctionner après une heure. Une seule fonction `freshAccessToken()` (table `fournisseur → fiche`)
+  remplace les deux copies et interroge le point de terminaison de la boîte.
+- **Test d'une boîte : « mot de passe d'application requis » au lieu de « connexion refusée »**
+  (`lib/accountTest.ts`, `lib/accountProbe.ts`, `app/(app)/settings/accounts/AccountWizard.tsx`, locales).
+  Mesuré le 18/12/2026 sur une vraie boîte Gmail ajoutée avec le mot de passe du compte : l'assistant affichait
+  IMAP « le serveur a refusé la connexion » et SMTP « le serveur a refusé ces identifiants », alors que les deux
+  serveurs disaient exactement la cause (`[ALERT] Application-specific password required` côté IMAP,
+  `534-5.7.9 … InvalidSecondFactor` côté SMTP). Cause : `probeConnection` ne passait au classement que
+  `e.message` — pour imapflow c'est « Command failed », le texte du serveur vit dans `response` et le refus dans
+  `authenticationFailed`. Désormais `classifyTestFailure` reçoit l'erreur BRUTE (IMAP et SMTP, une seule lecture :
+  `message` + `response` + `responseText` + `serverResponseCode` + `code`, drapeau `authenticationFailed` ⇒
+  identifiants refusés) et connaît la cause `app_password`, testée avant `credentials`, par les motifs du serveur
+  (tout fournisseur qui les renvoie l'obtient, pas un test sur `gmail.com`). Affichage : phrase
+  `testFailure.app_password` en / fr / zh ; dans l'assistant, le lien « Créer un mot de passe d'application → »
+  du fournisseur (déjà connu du bloc d'information) est réutilisé sous le résultat du test. Ce bloc, en dur en
+  français, passe par i18n (`appPasswordRequired`, `providerInfo`, `appPassword`, `providerHint.*`,
+  `providerHintLink.*`). Pas de changement de route ni de forme de réponse : seule la valeur `app_password`
+  s'ajoute à `imap.error` / `smtp.error` de `POST /api/accounts/test`. Banc `scripts/check-account-test.mjs`
+  (branché dans `verify.sh`) : erreurs synthétiques de la forme mesurée (le faux cas `'Command failed:
+  AUTHENTICATIONFAILED'` supprimé), rouge avant, vert après ; et chaque cause doit avoir sa phrase dans chaque
+  locale.
 - **Index de recherche : en-tête d'adresse mal formé lu partiellement** (`lib/searchIndexer.ts`, `lib/db.ts`,
   `lib/searchIndexFields.ts`, `lib/searchIndex.ts`). Mesuré sur le staging après le correctif ci-dessous :
   pour « gmail », IONOS 2 316 / index 2 283, 33 manqués, tous des formulaires web dont l'en-tête `From` a la

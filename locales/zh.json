@@ -340,6 +340,35 @@
       "smtpPort": "SMTP 端口",
       "username": "用户名",
       "password": "密码",
+      "appPassword": "应用专用密码",
+      "appPasswordRequired": "需要应用专用密码",
+      "providerInfo": "提示",
+      "providerHint": {
+        "gmail": "Gmail 要求使用应用专用密码，而不是您的常用密码。",
+        "yahoo": "Yahoo 要求使用应用专用密码。",
+        "icloud": "iCloud 要求使用 App 专用密码。",
+        "proton": "Proton Mail 需要在本服务器上安装 Proton Bridge。",
+        "ovh": "请填写运营商或主机商提供的服务器地址。"
+      },
+      "providerHintLink": {
+        "gmail": "创建应用专用密码 →",
+        "yahoo": "管理密码 →",
+        "icloud": "在 Apple ID 中管理 →"
+      },
+      "providerStep": {
+        "gmail": {
+          "twoStep": "开启两步验证 →",
+          "paste": "将 16 个字母粘贴到此处（空格会自动去除）"
+        }
+      },
+      "oauthSignIn": {
+        "google": "使用 Google 登录"
+      },
+      "oauthOrAppPassword": "或使用应用专用密码：",
+      "oauthConnected": {
+        "microsoft": "Microsoft 账户已连接。",
+        "google": "Google 账户已连接。"
+      },
       "secure": "使用 SSL/TLS",
       "test": "测试连接",
       "testSuccess": "连接成功",
@@ -415,6 +444,7 @@
         "oauth": "此处无需测试：该邮箱使用令牌登录，而非密码。"
       },
       "testFailure": {
+        "app_password": "该服务商要求使用应用专用密码，而不是账户密码",
         "credentials": "服务器拒绝了这些凭据",
         "unreachable": "无法连接到服务器",
         "other": "服务器拒绝了连接",

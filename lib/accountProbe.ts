@@ -107,7 +107,7 @@ export async function probeConnection(
     await client.logout()
     imapOk = true
   } catch (e) {
-    imapError = classifyTestFailure(String(e instanceof Error ? e.message : e))
+    imapError = classifyTestFailure(e)
   }
 
   let smtpOk = false
@@ -119,7 +119,7 @@ export async function probeConnection(
     smtpMaxSize = (await verifySmtp(connection, password)).maxSize
     smtpOk = true
   } catch (e) {
-    smtpError = classifyTestFailure(String(e instanceof Error ? e.message : e))
+    smtpError = classifyTestFailure(e)
   }
 
   return {

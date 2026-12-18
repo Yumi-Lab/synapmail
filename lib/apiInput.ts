@@ -56,16 +56,17 @@ export const DOC_ANCHORS = {
   thread: '#get-apimessagesthreadsubjectfolderaccount--bearer-messagesread',
   folders: '#get-apifoldersaccountid--bearer-foldersread',
   errors: '#errors',
+  oauth: '#oauth-microsoft-google',
   mailboxAccess: MAILBOX_ACCESS_ANCHOR,
 } as const
 
 export type DocAnchor = keyof typeof DOC_ANCHORS
 
+/** The absolute address of one section of the served reference, as every refusal carries it. */
+export const docsUrl = (req: Request, anchor: DocAnchor) => `${appOrigin(req)}${API_DOC_PATH}${DOC_ANCHORS[anchor]}`
+
 export function refuse(req: Request, anchor: DocAnchor, code: RefusalCode, field: string, message: string) {
-  return NextResponse.json(
-    { error: message, code, field, docs: `${appOrigin(req)}${API_DOC_PATH}${DOC_ANCHORS[anchor]}` },
-    { status: 422 }
-  )
+  return NextResponse.json({ error: message, code, field, docs: docsUrl(req, anchor) }, { status: 422 })
 }
 
 /**

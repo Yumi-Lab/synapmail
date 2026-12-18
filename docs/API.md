@@ -162,6 +162,7 @@ The prose here stays the reference for the side effects and the error cases a co
 - `401 Unauthorized` — no valid session and no valid/unrevoked Bearer key.
 - `403 Forbidden` — authenticated but missing the required role (admin routes) or a disabled feature (e.g. `REGISTRATION_ENABLED=false`).
 - `404 Not Found` — resource doesn't exist, or exists but isn't owned by the caller (ownership is enforced by a `WHERE ... AND user_id = $N` / `account_id` join on every query — a foreign id you don't own reads as 404, not 403).
+  - `oauth_provider_not_configured` — `GET /api/oauth/<provider>` on an instance without that provider's client id and secret; `{ error, code, docs }`, the message names the two variables to set (see [OAuth](#oauth-microsoft-google)).
 - `400 Bad Request` — missing/invalid required fields.
 - `422 Unprocessable Entity` — `{ error, code, field, docs }`: an input the caller can correct, refused BEFORE any database or mail-server access. `code` is stable, `error` names the offending value and the accepted shape, `field` the parameter (query name, or `id` for a path segment), `docs` the absolute address of the route's own section here. On the mail-reading routes (`GET /api/messages`, `/api/messages/search`, `/api/messages/thread`, `/api/messages/[id]` and its attachment route, `GET /api/folders`):
   - `invalid_id` — `account` is not a mailbox UUID (an e-mail address, for instance). Like `unknown_account_param` below, ONE code wherever it is raised — by the gate for a key, before the route and before any query, and by these routes for a session — and its `docs` link points to [Mailbox access](#mailbox-access) in both cases.
@@ -202,7 +203,7 @@ interface EmailAccount {
   imapHost: string; imapPort: number; imapSecure: boolean
   smtpHost: string; smtpPort: number; smtpSecure: boolean
   username: string; isDefault: boolean; color: string
-  oauthProvider: 'microsoft' | null
+  oauthProvider: 'microsoft' | 'google' | null
   createdAt: string
   unreadCount: number
   promptGuard: boolean   // prompt-injection guard for this mailbox, default true
@@ -328,13 +329,23 @@ Flips the user and the share to `active` and clears the token: single use. Until
 
 ---
 
-## OAuth (Microsoft)
+## OAuth (Microsoft, Google)
+
+One flow, one table (`lib/oauth.ts`, keyed by `oauthProvider`): the consent URL, the code exchange and the token refresh read the provider's own endpoints there — `lib/msOAuth.ts` and `lib/googleOAuth.ts` are the two entries. A provider is **offered** only when the instance holds its client credentials (`MICROSOFT_CLIENT_ID` + `MICROSOFT_CLIENT_SECRET`, `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET`): the web client hides the corresponding button, and the start route answers `404 { error, code: 'oauth_provider_not_configured', docs }` naming the two variables to set.
+
+A token reply (exchange or refresh, either provider) that carries no `refresh_token` never erases the stored one: the mailbox keeps the refresh token it had (Google answers a refresh without one; Microsoft rotates it on every refresh, and the rotated one is stored). The callback clears its `state` cookie on every way out — provider error, bad state, success.
 
 ### `GET /api/oauth/microsoft` — session only
-Redirects to Microsoft's consent screen. Sets a CSRF `state` in an httpOnly cookie (`ms_oauth_state`, 10 min TTL). No JSON response — a `302` redirect.
+Redirects to Microsoft's consent screen (`login.microsoftonline.com/consumers`, scopes `openid email profile offline_access IMAP.AccessAsUser.All SMTP.Send`). Sets a CSRF `state` in an httpOnly cookie (`microsoft_oauth_state`, 10 min TTL). No JSON response — a `307` redirect; `404` when the provider is not configured (above).
 
 ### `GET /api/oauth/microsoft/callback` — session only
-OAuth2 callback. Validates `state` against the cookie, exchanges `code` for tokens (`lib/msOAuth.ts`), then either updates an existing account matching the returned email or creates a new one (`Live / Outlook`, `outlook.office365.com:993` / `smtp-mail.outlook.com:587`, `oauthProvider: 'microsoft'`). Always redirects to `/settings/accounts?success=microsoft` or `/settings/accounts?error=<reason>` — never returns JSON. Not meant to be called directly; it's the browser redirect target from the flow above.
+OAuth2 callback. Validates `state` against the cookie, exchanges `code` for tokens, then either re-tokens an existing account matching the returned email or creates a new one (`Live / Outlook`, `outlook.office365.com:993` / `smtp-mail.outlook.com:587`, `oauthProvider: 'microsoft'`). Always redirects to `/settings/accounts?success=microsoft` or `/settings/accounts?error=<reason>` — never returns JSON. Not meant to be called directly; it's the browser redirect target from the flow above.
+
+### `GET /api/oauth/google` — session only
+Redirects to Google's consent screen (`accounts.google.com/o/oauth2/v2/auth`, scopes `openid email https://mail.google.com/`, `access_type=offline` + `prompt=consent` so a refresh token comes back on every sign-in). Sets a CSRF `state` in an httpOnly cookie (`google_oauth_state`, 10 min TTL). No JSON response — a `307` redirect; `404` when the provider is not configured (above). The web client offers it in the "add account" wizard, on the Gmail provider, above the application-password guidance.
+
+### `GET /api/oauth/google/callback` — session only
+Same contract as the Microsoft callback: validates `state`, exchanges `code` at `oauth2.googleapis.com/token`, re-tokens or creates the account (`Gmail`, `imap.gmail.com:993` / `smtp.gmail.com:465`, `oauthProvider: 'google'`), redirects to `/settings/accounts?success=google` or `?error=<reason>`.
 
 ---
 

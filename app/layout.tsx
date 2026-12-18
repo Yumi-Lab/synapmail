@@ -2,6 +2,7 @@ import type { Metadata } from 'next'
 import './globals.css'
 import { BUNDLED_APPLE_ICON, faviconLinks } from '@/lib/branding'
 import { readBranding } from '@/lib/brandingStore'
+import { configuredOAuthProviders } from '@/lib/oauth'
 import { Providers } from '@/components/providers'
 import { NextIntlClientProvider } from 'next-intl'
 import { getLocale, getMessages } from 'next-intl/server'
@@ -46,7 +47,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       <body className="font-sans antialiased">
         {initScript !== null && <script dangerouslySetInnerHTML={{ __html: initScript }} />}
         <NextIntlClientProvider messages={messages}>
-          <Providers initialTheme={theme} appName={appName}>{children}</Providers>
+          <Providers initialTheme={theme} appName={appName} oauthProviders={configuredOAuthProviders()}>
+            {children}
+          </Providers>
         </NextIntlClientProvider>
       </body>
     </html>

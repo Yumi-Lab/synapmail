@@ -1,7 +1,7 @@
 import { ImapFlow } from 'imapflow'
 import { simpleParser } from 'mailparser'
 import { decrypt } from './encrypt'
-import { refreshAccessToken } from './msOAuth'
+import { freshAccessToken } from './oauth'
 import { query } from './db'
 import { upsertContact } from './contacts'
 import { DEFAULT_FLAG_KEY, FLAG_BIT_KEYWORDS, FLAG_IMAP_FLAG, flagFromKeywords, keywordsForFlag } from './flags'
@@ -105,29 +105,11 @@ export interface AccountConfig {
   oauthExpiresAt?: number | null
 }
 
-async function getAccessToken(account: AccountConfig): Promise<string> {
-  let accessToken = account.oauthAccessToken!
-  const expiresAt = account.oauthExpiresAt ?? 0
-
-  // Refresh if expired or expiring in < 60s
-  if (Date.now() > expiresAt - 60_000 && account.oauthRefreshToken) {
-    const refreshed = await refreshAccessToken(account.oauthRefreshToken)
-    accessToken = refreshed.accessToken
-    if (account.id) {
-      await query(
-        'UPDATE email_accounts SET oauth_access_token = $1, oauth_expires_at = $2 WHERE id = $3',
-        [accessToken, refreshed.expiresAt, account.id]
-      )
-    }
-  }
-  return accessToken
-}
-
 export async function createClient(account: AccountConfig): Promise<ImapFlow> {
   let authOpts: { user: string; pass?: string; accessToken?: string }
 
   if (account.oauthProvider && account.oauthAccessToken) {
-    const accessToken = await getAccessToken(account)
+    const accessToken = await freshAccessToken(account)
     authOpts = { user: account.username, accessToken }
   } else {
     authOpts = { user: account.username, pass: decrypt(account.passwordEncrypted) }

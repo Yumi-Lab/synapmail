@@ -1,7 +1,6 @@
 import nodemailer from 'nodemailer'
 import { decrypt } from './encrypt'
-import { refreshAccessToken } from './msOAuth'
-import { query } from './db'
+import { freshAccessToken } from './oauth'
 import { htmlToText, wrapHtmlDocument } from './html'
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -42,19 +41,7 @@ export interface SendMailOptions {
 
 async function getSmtpAuth(config: SmtpConfig) {
   if (config.oauthProvider && config.oauthAccessToken) {
-    let accessToken = config.oauthAccessToken
-    const expiresAt = config.oauthExpiresAt ?? 0
-    if (Date.now() > expiresAt - 60_000 && config.oauthRefreshToken) {
-      const refreshed = await refreshAccessToken(config.oauthRefreshToken)
-      accessToken = refreshed.accessToken
-      if (config.id) {
-        await query(
-          'UPDATE email_accounts SET oauth_access_token = $1, oauth_expires_at = $2 WHERE id = $3',
-          [accessToken, refreshed.expiresAt, config.id]
-        )
-      }
-    }
-    return { type: 'OAuth2' as const, user: config.username, accessToken }
+    return { type: 'OAuth2' as const, user: config.username, accessToken: await freshAccessToken(config) }
   }
   return { user: config.username, pass: decrypt(config.passwordEncrypted) }
 }

@@ -340,6 +340,35 @@
       "smtpPort": "Port SMTP",
       "username": "Nom d'utilisateur",
       "password": "Mot de passe",
+      "appPassword": "Mot de passe d'application",
+      "appPasswordRequired": "Mot de passe d'application requis",
+      "providerInfo": "Information",
+      "providerHint": {
+        "gmail": "Gmail requiert un mot de passe d'application, pas votre mot de passe habituel.",
+        "yahoo": "Yahoo requiert un mot de passe d'application.",
+        "icloud": "iCloud requiert un mot de passe spécifique à l'application.",
+        "proton": "Proton Mail requiert le Proton Bridge installé sur ce serveur.",
+        "ovh": "Renseignez les serveurs fournis par votre opérateur ou hébergeur."
+      },
+      "providerHintLink": {
+        "gmail": "Créer un mot de passe d'application →",
+        "yahoo": "Gérer les mots de passe →",
+        "icloud": "Gérer sur Apple ID →"
+      },
+      "providerStep": {
+        "gmail": {
+          "twoStep": "Activer la validation en deux étapes →",
+          "paste": "Collez ici les 16 lettres (les espaces sont retirés)"
+        }
+      },
+      "oauthSignIn": {
+        "google": "Se connecter avec Google"
+      },
+      "oauthOrAppPassword": "Ou avec un mot de passe d’application :",
+      "oauthConnected": {
+        "microsoft": "Compte Microsoft connecté.",
+        "google": "Compte Google connecté."
+      },
       "secure": "Utiliser SSL/TLS",
       "test": "Tester la connexion",
       "testSuccess": "Connexion réussie",
@@ -415,6 +444,7 @@
         "oauth": "Rien à tester ici : cette boîte se connecte par jeton, pas par mot de passe."
       },
       "testFailure": {
+        "app_password": "ce fournisseur exige un mot de passe d'application, pas le mot de passe du compte",
         "credentials": "le serveur a refusé ces identifiants",
         "unreachable": "le serveur est injoignable",
         "other": "le serveur a refusé la connexion",

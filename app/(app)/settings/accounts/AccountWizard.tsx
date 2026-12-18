@@ -2,12 +2,15 @@
 
 import { useState } from 'react'
 import { useTranslations } from 'next-intl'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { PasswordInput } from '@/components/ui/PasswordInput'
 import { Label } from '@/components/ui/label'
 import { ArrowLeft, Wifi, Info } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { TEST_FAILURE, normalizeAppPassword } from '@/lib/accountTest'
+import { oauthStartPath, type OAuthProvider } from '@/lib/oauthProviders'
+import { useOAuthProviders } from '@/components/providers'
 
 // ── Vrais logos brand SVG ────────────────────────────────────────────────────
 
@@ -19,6 +22,15 @@ function GmailLogo() {
       <polygon fill="#e53935" points="35,11.2 24,19.45 13,11.2 12,17 13,23.7 24,31.95 35,23.7 36,17"/>
       <path fill="#c62828" d="M3,12.298V16.2l10,7.5V11.2L9.876,8.859C9.132,8.301,8.228,8,7.298,8h0 C4.924,8,3,9.924,3,12.298z"/>
       <path fill="#fbc02d" d="M45,12.298V16.2l-10,7.5V11.2l3.124-2.341C38.868,8.301,39.772,8,40.702,8h0 C43.076,8,45,9.924,45,12.298z"/>
+    </svg>
+  )
+}
+
+/** Google's "G", in the current text colour: the one local asset of the sign-in button. */
+function GoogleMark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 48 48" className={className} aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <path fill="currentColor" d="M43.611 20.083H42V20H24v8h11.303c-1.649 4.657-6.08 8-11.303 8-6.627 0-12-5.373-12-12s5.373-12 12-12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 12.955 4 4 12.955 4 24s8.955 20 20 20 20-8.955 20-20c0-1.341-.138-2.65-.389-3.917z"/>
     </svg>
   )
 }
@@ -107,17 +119,27 @@ function CustomLogo() {
 
 type ProviderKey = 'gmail' | 'outlook' | 'yahoo' | 'icloud' | 'proton' | 'ovh' | 'custom'
 
+type ProviderLink = { href?: string; label: string }
+
 interface ProviderConfig {
   name: string
   subtitle: string
   domains: string[]
   imapHost: string; imapPort: number; imapSecure: boolean
   smtpHost: string; smtpPort: number; smtpSecure: boolean
-  hint?: string; hintLink?: string; hintLinkLabel?: string
+  /** `hint`, `hintLink.label` and `steps[].label` are i18n keys under `settings.accounts`. */
+  hint?: string; hintLink?: ProviderLink
+  /** Numbered guidance shown instead of the bare `hintLink`; a step with an `href` renders as a link. */
+  steps?: ProviderLink[]
   requiresAppPassword?: boolean; needsManualServers?: boolean
+  /** An official OAuth sign-in, offered above the password form when the instance holds that provider's credentials. */
+  oauth?: OAuthProvider; OAuthMark?: React.ComponentType<{ className?: string }>
   Logo: React.ComponentType
   hoverClass: string
 }
+
+/** Google's "create an application password" page — written once, used by the hint and by step 2. */
+const GMAIL_APP_PASSWORD_LINK: ProviderLink = { href: 'https://myaccount.google.com/apppasswords', label: 'providerHintLink.gmail' }
 
 const PROVIDERS: Record<ProviderKey, ProviderConfig> = {
   gmail: {
@@ -127,9 +149,14 @@ const PROVIDERS: Record<ProviderKey, ProviderConfig> = {
     imapHost: 'imap.gmail.com', imapPort: 993, imapSecure: true,
     smtpHost: 'smtp.gmail.com', smtpPort: 587, smtpSecure: false,
     requiresAppPassword: true,
-    hint: 'Gmail requiert un mot de passe d\'application, pas votre mot de passe habituel.',
-    hintLink: 'https://myaccount.google.com/apppasswords',
-    hintLinkLabel: 'Créer un mot de passe d\'application →',
+    oauth: 'google', OAuthMark: GoogleMark,
+    hint: 'providerHint.gmail',
+    hintLink: GMAIL_APP_PASSWORD_LINK,
+    steps: [
+      { href: 'https://myaccount.google.com/signinoptions/twosv', label: 'providerStep.gmail.twoStep' },
+      GMAIL_APP_PASSWORD_LINK,
+      { label: 'providerStep.gmail.paste' },
+    ],
     Logo: GmailLogo,
     hoverClass: 'hover:border-red-400/50 hover:shadow-red-500/10',
   },
@@ -149,9 +176,8 @@ const PROVIDERS: Record<ProviderKey, ProviderConfig> = {
     imapHost: 'imap.mail.yahoo.com', imapPort: 993, imapSecure: true,
     smtpHost: 'smtp.mail.yahoo.com', smtpPort: 587, smtpSecure: false,
     requiresAppPassword: true,
-    hint: 'Yahoo requiert un mot de passe d\'application.',
-    hintLink: 'https://login.yahoo.com/account/security',
-    hintLinkLabel: 'Gérer les mots de passe →',
+    hint: 'providerHint.yahoo',
+    hintLink: { href: 'https://login.yahoo.com/account/security', label: 'providerHintLink.yahoo' },
     Logo: YahooLogo,
     hoverClass: 'hover:border-purple-400/50 hover:shadow-purple-500/10',
   },
@@ -162,9 +188,8 @@ const PROVIDERS: Record<ProviderKey, ProviderConfig> = {
     imapHost: 'imap.mail.me.com', imapPort: 993, imapSecure: true,
     smtpHost: 'smtp.mail.me.com', smtpPort: 587, smtpSecure: false,
     requiresAppPassword: true,
-    hint: 'iCloud requiert un mot de passe spécifique à l\'application.',
-    hintLink: 'https://appleid.apple.com',
-    hintLinkLabel: 'Gérer sur Apple ID →',
+    hint: 'providerHint.icloud',
+    hintLink: { href: 'https://appleid.apple.com', label: 'providerHintLink.icloud' },
     Logo: ICloudLogo,
     hoverClass: 'hover:border-sky-400/50 hover:shadow-sky-500/10',
   },
@@ -174,7 +199,7 @@ const PROVIDERS: Record<ProviderKey, ProviderConfig> = {
     domains: ['proton.me', 'protonmail.com', 'pm.me', 'protonmail.ch'],
     imapHost: '127.0.0.1', imapPort: 1143, imapSecure: false,
     smtpHost: '127.0.0.1', smtpPort: 1025, smtpSecure: false,
-    hint: 'Proton Mail requiert le Proton Bridge installé sur ce serveur.',
+    hint: 'providerHint.proton',
     Logo: ProtonLogo,
     hoverClass: 'hover:border-violet-400/50 hover:shadow-violet-500/10',
   },
@@ -185,7 +210,7 @@ const PROVIDERS: Record<ProviderKey, ProviderConfig> = {
     imapHost: '', imapPort: 993, imapSecure: true,
     smtpHost: '', smtpPort: 587, smtpSecure: false,
     needsManualServers: true,
-    hint: 'Renseignez les serveurs fournis par votre opérateur ou hébergeur.',
+    hint: 'providerHint.ovh',
     Logo: FranceLogo,
     hoverClass: 'hover:border-red-300/50 hover:shadow-red-400/10',
   },
@@ -231,6 +256,7 @@ interface Props {
 
 export function AccountWizard({ onSave, onCancel, saving }: Props) {
   const t = useTranslations('settings.accounts')
+  const oauthProviders = useOAuthProviders()
   const [step, setStep] = useState<'provider' | 'credentials' | 'advanced'>('provider')
   const [provider, setProvider] = useState<ProviderKey | null>(null)
   const [email, setEmail] = useState('')
@@ -289,6 +315,17 @@ export function AccountWizard({ onSave, onCancel, saving }: Props) {
     await onSave({ name: accountName || email.split('@')[0], email, imapHost, imapPort: parseInt(imapPort), imapSecure, smtpHost, smtpPort: parseInt(smtpPort), smtpSecure, username: email, password, isDefault: false })
   }
 
+  /** Application passwords are displayed with spaces by the provider; the field keeps only the letters. */
+  const onPasswordChange = (e: React.ChangeEvent<HTMLInputElement>) =>
+    setPassword(selectedProvider?.requiresAppPassword ? normalizeAppPassword(e.target.value) : e.target.value)
+
+  /** A provider page (by default its "create an application password" one) as an external link; null without an href. */
+  const hintLink = (className: string, link: ProviderLink | undefined = selectedProvider?.hintLink) => link?.href ? (
+    <a href={link.href} target="_blank" rel="noopener noreferrer" className={className}>
+      {t(link.label)}
+    </a>
+  ) : null
+
   const TestResultBlock = () => testResult ? (
     <div className="rounded-xl border border-border bg-muted/30 p-4 space-y-2">
       {(['imap', 'smtp'] as const).map(proto => {
@@ -304,6 +341,7 @@ export function AccountWizard({ onSave, onCancel, saving }: Props) {
                 (`lib/accountTest.ts`) : elle se lit par la MEME cle que l'ecran d'edition,
                 sinon la creation afficherait le code nu « unreachable ». */}
             {!r.ok && <span className="text-xs opacity-70 truncate">{t(`testFailure.${r.error}`)}</span>}
+            {!r.ok && r.error === TEST_FAILURE.APP_PASSWORD && hintLink('text-xs font-semibold underline underline-offset-2 shrink-0')}
           </div>
         )
       })}
@@ -378,20 +416,35 @@ export function AccountWizard({ onSave, onCancel, saving }: Props) {
           sub={`${selectedProvider.imapHost} · port ${selectedProvider.imapPort} · SSL/TLS`}
         />
 
+        {selectedProvider.oauth && selectedProvider.OAuthMark && oauthProviders.includes(selectedProvider.oauth) && (
+          <div className="space-y-2">
+            {/* A plain link: the route answers with a redirect to the provider's consent page.
+                Nothing of the provider is loaded here — the mark is a local SVG. */}
+            <a href={oauthStartPath(selectedProvider.oauth)} className={cn(buttonVariants({ variant: 'outline', size: 'lg' }), 'w-full gap-2')}>
+              <selectedProvider.OAuthMark className="w-4 h-4" />
+              {t(`oauthSignIn.${selectedProvider.oauth}`)}
+            </a>
+            <p className="text-xs text-center text-muted-foreground">{t('oauthOrAppPassword')}</p>
+          </div>
+        )}
+
         {selectedProvider.hint && (
           <div className="flex gap-3 p-4 rounded-xl bg-amber-500/10 border border-amber-500/20">
             <Info className="w-5 h-5 shrink-0 mt-0.5 text-amber-500" />
             <div className="text-sm">
               <p className="font-semibold text-amber-700 dark:text-amber-300">
-                {selectedProvider.requiresAppPassword ? 'Mot de passe d\'application requis' : 'Information'}
+                {t(selectedProvider.requiresAppPassword ? 'appPasswordRequired' : 'providerInfo')}
               </p>
-              <p className="text-amber-700/80 dark:text-amber-300/80 mt-0.5">{selectedProvider.hint}</p>
-              {selectedProvider.hintLink && (
-                <a href={selectedProvider.hintLink} target="_blank" rel="noopener noreferrer"
-                  className="mt-2 inline-block font-semibold text-amber-700 dark:text-amber-300 underline underline-offset-2">
-                  {selectedProvider.hintLinkLabel}
-                </a>
-              )}
+              <p className="text-amber-700/80 dark:text-amber-300/80 mt-0.5">{t(selectedProvider.hint)}</p>
+              {selectedProvider.steps ? (
+                <ol className="mt-2 space-y-1 list-decimal list-inside text-amber-700/90 dark:text-amber-300/90">
+                  {selectedProvider.steps.map(step => (
+                    <li key={step.label}>
+                      {hintLink('font-semibold text-amber-700 dark:text-amber-300 underline underline-offset-2', step) ?? t(step.label)}
+                    </li>
+                  ))}
+                </ol>
+              ) : hintLink('mt-2 inline-block font-semibold text-amber-700 dark:text-amber-300 underline underline-offset-2')}
             </div>
           </div>
         )}
@@ -408,8 +461,8 @@ export function AccountWizard({ onSave, onCancel, saving }: Props) {
             <Input type="email" value={email} onChange={e => setEmail(e.target.value)} onBlur={handleEmailBlur} placeholder="vous@exemple.com" autoFocus className="h-11" />
           </div>
           <div className="col-span-2 space-y-2">
-            <Label>{selectedProvider.requiresAppPassword ? 'Mot de passe d\'application' : 'Mot de passe'}</Label>
-            <PasswordInput value={password} onChange={e => setPassword(e.target.value)} className="h-11" />
+            <Label>{t(selectedProvider.requiresAppPassword ? 'appPassword' : 'password')}</Label>
+            <PasswordInput value={password} onChange={onPasswordChange} className="h-11" />
           </div>
         </div>
 
@@ -440,7 +493,7 @@ export function AccountWizard({ onSave, onCancel, saving }: Props) {
         {selectedProvider?.hint && (
           <div className="flex gap-3 p-4 rounded-xl bg-amber-500/10 border border-amber-500/20">
             <Info className="w-5 h-5 shrink-0 mt-0.5 text-amber-500" />
-            <p className="text-sm text-amber-700 dark:text-amber-300">{selectedProvider.hint}</p>
+            <p className="text-sm text-amber-700 dark:text-amber-300">{t(selectedProvider.hint)}</p>
           </div>
         )}
 
@@ -480,7 +533,7 @@ export function AccountWizard({ onSave, onCancel, saving }: Props) {
 
           <div className="space-y-2">
             <Label>Mot de passe</Label>
-            <PasswordInput value={password} onChange={e => setPassword(e.target.value)} className="h-11" />
+            <PasswordInput value={password} onChange={onPasswordChange} className="h-11" />
           </div>
         </div>
 

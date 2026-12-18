@@ -15,6 +15,9 @@
  *   node --experimental-strip-types scripts/check-account-test.mjs
  */
 import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   DEFAULT_IMAP_PORT,
   DEFAULT_SMTP_PORT,
@@ -23,6 +26,7 @@ import {
   classifyTestFailure,
   decideTestPassword,
   hasSubmittedPassword,
+  normalizeAppPassword,
   resolveTestPassword,
 } from '../lib/accountTest.ts'
 
@@ -334,20 +338,129 @@ ok('a mailbox row with no port falls back to the usual ports, never to port 0')
 
 console.log('classifyTestFailure — the cause, not the raw server line')
 
-// The two real messages from the production report.
-assert.equal(classifyTestFailure('Invalid login: 535 Authentication credentials invalid'),
-  TEST_FAILURE.CREDENTIALS)
-assert.equal(classifyTestFailure('Command failed: AUTHENTICATIONFAILED'), TEST_FAILURE.CREDENTIALS)
-ok('the two failures seen in production read as "credentials refused"')
+// The errors are fed RAW, exactly as imapflow and nodemailer throw them (shapes measured
+// 18/12/2026 on a Gmail mailbox given the ACCOUNT password instead of an app password):
+// imapflow says only `Command failed` in `message` and puts the server's words in
+// `response`, with `authenticationFailed = true`; nodemailer puts them in `message`.
+// Reading `message` alone filed the Gmail refusal under "other", shown as "connection
+// refused" — the person thought the network was down.
+const imapError = (response, extra = {}) =>
+  Object.assign(new Error('Command failed'), { authenticationFailed: true, response, ...extra })
+const smtpError = (message, extra = {}) =>
+  Object.assign(new Error(message), { code: 'EAUTH', command: 'AUTH PLAIN', ...extra })
 
-assert.equal(classifyTestFailure('getaddrinfo ENOTFOUND imap.example.invalid'),
-  TEST_FAILURE.UNREACHABLE)
-assert.equal(classifyTestFailure('connect ECONNREFUSED 127.0.0.1:993'), TEST_FAILURE.UNREACHABLE)
+const imapAppPassword = imapError(
+  '3 NO [ALERT] Application-specific password required: https://support.google.com/accounts/answer/185833 (Failure)',
+  { serverResponseCode: 'ALERT' }
+)
+const smtpAppPasswordText = '534-5.7.9 Application-specific password required. For more information, go to\n534 5.7.9  https://support.google.com/mail/?p=InvalidSecondFactor'
+const smtpAppPassword = smtpError(`Invalid login: ${smtpAppPasswordText}`,
+  { response: smtpAppPasswordText, responseCode: 534 })
+
+assert.equal(classifyTestFailure(imapAppPassword), TEST_FAILURE.APP_PASSWORD)
+assert.equal(classifyTestFailure(smtpAppPassword), TEST_FAILURE.APP_PASSWORD)
+ok('IMAP and SMTP "application-specific password required" read as "app_password", on both sides')
+
+// Each of the three provider wordings alone is enough — the cause is read from what the
+// server says, never from its host name.
+assert.equal(classifyTestFailure(imapError('1 NO [ALERT] Application-specific password required')),
+  TEST_FAILURE.APP_PASSWORD)
+assert.equal(classifyTestFailure(smtpError('Invalid login: 534-5.7.9 Please log in with your web browser')),
+  TEST_FAILURE.APP_PASSWORD)
+assert.equal(classifyTestFailure(smtpError('Invalid login: 534 5.7.9 https://example.com/?p=InvalidSecondFactor')),
+  TEST_FAILURE.APP_PASSWORD)
+ok('each wording of the app-password refusal is enough on its own, whatever the provider')
+
+// The ordinary refusals, in their real shapes.
+assert.equal(classifyTestFailure(smtpError('Invalid login: 535 Authentication credentials invalid',
+  { response: '535 Authentication credentials invalid', responseCode: 535 })), TEST_FAILURE.CREDENTIALS)
+assert.equal(classifyTestFailure(imapError('2 NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)',
+  { serverResponseCode: 'AUTHENTICATIONFAILED' })), TEST_FAILURE.CREDENTIALS)
+ok('a 535 (SMTP) and an AUTHENTICATIONFAILED in the IMAP response read as "credentials refused"')
+
+// A server that refuses the login without any known wording: imapflow's flag is the proof.
+assert.equal(classifyTestFailure(imapError('2 NO Login failed.')), TEST_FAILURE.CREDENTIALS)
+ok('an IMAP login refused in unknown words still reads as "credentials": the flag says so')
+
+// Network errors keep their Node shape: the cause is in `message` and `code`.
+assert.equal(classifyTestFailure(Object.assign(new Error('getaddrinfo ENOTFOUND imap.example.invalid'),
+  { code: 'ENOTFOUND', syscall: 'getaddrinfo', hostname: 'imap.example.invalid' })), TEST_FAILURE.UNREACHABLE)
+assert.equal(classifyTestFailure(Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:993'),
+  { code: 'ECONNREFUSED', syscall: 'connect', address: '127.0.0.1', port: 993 })), TEST_FAILURE.UNREACHABLE)
 assert.equal(classifyTestFailure('Timed out while connecting'), TEST_FAILURE.UNREACHABLE)
 ok('a host that never answered reads as "unreachable", a different thing to fix')
 
-// Anything unrecognised must NOT be dressed up as one of the two known causes.
+// Anything unrecognised must NOT be dressed up as one of the known causes.
+assert.equal(classifyTestFailure(new Error('self signed certificate in chain')), TEST_FAILURE.OTHER)
 assert.equal(classifyTestFailure('self signed certificate in chain'), TEST_FAILURE.OTHER)
+assert.equal(classifyTestFailure(undefined), TEST_FAILURE.OTHER)
 ok('an unrecognised failure stays "other" rather than being filed wrongly')
+
+// The precise cause wins: an app-password refusal also carries the credentials flag.
+assert.equal(imapAppPassword.authenticationFailed, true)
+assert.notEqual(TEST_FAILURE.APP_PASSWORD, TEST_FAILURE.CREDENTIALS)
+ok('"app_password" is its own cause, chosen before the generic "credentials"')
+
+// Every cause is read by the client as `settings.accounts.testFailure.<cause>`: a cause
+// without its sentence would be shown as the raw key (`app_password`) in every language.
+const LOCALES_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'locales')
+for (const file of readdirSync(LOCALES_DIR).filter(f => f.endsWith('.json'))) {
+  const sentences = JSON.parse(readFileSync(join(LOCALES_DIR, file), 'utf8')).settings.accounts.testFailure
+  for (const cause of Object.values(TEST_FAILURE)) {
+    assert.equal(typeof sentences[cause], 'string', `${file}: settings.accounts.testFailure.${cause} is missing`)
+    assert.ok(sentences[cause].trim(), `${file}: settings.accounts.testFailure.${cause} is empty`)
+  }
+}
+ok('every cause has its sentence in every locale: the client never shows a raw key')
+
+console.log('normalizeAppPassword — what Google shows is not what the server accepts')
+
+// Google displays the application password as `xxxx xxxx xxxx xxxx`; pasted as is, the
+// 19 characters are refused as a wrong password. The field keeps only the 16 letters.
+assert.equal(normalizeAppPassword('abcd efgh ijkl mnop'), 'abcdefghijklmnop')
+assert.equal(normalizeAppPassword('abcd efgh ijkl mnop').length, 16)
+// A copy taken from a page can also bring a tab, a newline or a non-breaking space along.
+assert.equal(normalizeAppPassword(' abcd\tefgh\nijkl\u00a0mnop\r\n'), 'abcdefghijklmnop')
+// Other providers' formats keep their punctuation: only whitespace goes.
+assert.equal(normalizeAppPassword('abcd-efgh-ijkl-mnop'), 'abcd-efgh-ijkl-mnop')
+ok('an application password pasted with its display spaces is sent as the 16 letters')
+
+console.log('AccountWizard — the Gmail guidance is data, in every language')
+
+// The wizard reads every provider text through `t()` under `settings.accounts`: a key named
+// in the source but absent from a locale would be shown raw. Both forms are collected — the
+// `t('…')` calls and the provider definitions (`'providerHint.gmail'`, `'providerStep.gmail.…'`).
+const WIZARD = readFileSync(
+  join(dirname(fileURLToPath(import.meta.url)), '..', 'app', '(app)', 'settings', 'accounts', 'AccountWizard.tsx'),
+  'utf8'
+)
+const wizardKeys = new Set([
+  // every string literal inside a `t(…)` call, ternaries included: t(x ? 'a' : 'b')
+  ...[...WIZARD.matchAll(/\bt\(([^)]*)\)/g)].flatMap(m => [...m[1].matchAll(/'([\w.]+)'/g)].map(k => k[1])),
+  ...[...WIZARD.matchAll(/'(provider(?:Hint|HintLink|Step)\.[\w.]+)'/g)].map(m => m[1]),
+])
+assert.ok(wizardKeys.size >= 12, `expected the wizard to reference its i18n keys, found ${wizardKeys.size}`)
+const lookup = (tree, path) => path.split('.').reduce((node, part) => node?.[part], tree)
+for (const file of readdirSync(LOCALES_DIR).filter(f => f.endsWith('.json'))) {
+  const accounts = JSON.parse(readFileSync(join(LOCALES_DIR, file), 'utf8')).settings.accounts
+  for (const key of wizardKeys) {
+    const value = lookup(accounts, key)
+    assert.equal(typeof value, 'string', `${file}: settings.accounts.${key} is missing`)
+    assert.ok(value.trim(), `${file}: settings.accounts.${key} is empty`)
+  }
+}
+ok(`every i18n key the wizard names (${wizardKeys.size}) has a sentence in every locale`)
+
+// The Gmail guidance (GOAL, decision 5): 2-step verification link, the application-password
+// link — the SAME source as the hint link, written once — and the paste step. Data on the
+// provider, not an `if (gmail)` in the rendering.
+const TWO_STEP_URL = 'https://myaccount.google.com/signinoptions/twosv'
+const APP_PASSWORD_URL = 'https://myaccount.google.com/apppasswords'
+assert.ok(WIZARD.includes(`'${TWO_STEP_URL}'`), 'the Gmail 2-step verification link is missing')
+assert.equal(WIZARD.split(`'${APP_PASSWORD_URL}'`).length - 1, 1,
+  'the Gmail application-password URL must be written exactly once')
+assert.ok(/\bsteps:/.test(WIZARD), 'the Gmail provider carries its numbered steps as data')
+assert.ok(!/provider\s*===?\s*'gmail'/.test(WIZARD), 'no `if (gmail)` in the rendering: the steps are provider data')
+ok('the Gmail steps are provider data, with a single source for each Google link')
 
 console.log('check-account-test: OK')
