@@ -261,6 +261,8 @@ function denialLabel(log: ApiKeyRequestLog): string | null {
   if (log.denialReason === 'share') return 'Partage insuffisant pour cette action'
   // Une révélation refusée : mot de passe faux, ou trop d'essais (le statut le dit).
   if (log.denialReason === 'password') return 'Mot de passe refusé'
+  // The request named its mailbox two ways or under the wrong name: nothing to tick.
+  if (log.denialReason === 'input') return 'Boîte mal désignée'
   return 'Clé non reconnue'
 }
 

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { authorize } from '@/lib/apiAuth'
 import { query } from '@/lib/db'
 import { getAccessibleAccount } from '@/lib/accountAccess'
+import { fallbackAccount } from '@/lib/apiKeyAccounts'
 import { listFolders, createFolder, renameFolder, deleteFolder } from '@/lib/imap'
 import { sanitizeFolderName, joinFolderPath, renamedPath, rewritePath, samePath, isDescendant, refuse } from '@/lib/folderActions'
 import { resolveFolder } from '@/lib/folderResolve'
@@ -30,11 +31,9 @@ async function getHandler(req: Request) {
     if (accountId) {
       account = await getAccessibleAccount(accountId, authCtx.id, [])
     } else {
-      const rows = await query<AccountRow>(
-        'SELECT * FROM email_accounts WHERE user_id = $1 ORDER BY is_default DESC, created_at ASC LIMIT 1',
-        [authCtx.id]
-      )
-      account = rows[0] ?? null
+      const fallback = await fallbackAccount(req, authCtx)
+      if ('refused' in fallback) return fallback.refused
+      account = fallback.account
     }
 
     if (!account) return NextResponse.json({ data: [] })

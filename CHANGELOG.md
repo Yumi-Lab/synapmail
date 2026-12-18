@@ -26,6 +26,60 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   seule fois) ; le banc « jamais le corps » reste vert et le contrôle négatif rougit sans les en-têtes.
   `docs/SEARCH.md` à jour.
 
+## [Unreleased] — fork Yumi-Lab (branche `fix/key-account-scope`) — une clé API ne voit que ses boîtes, même quand elle n'en nomme aucune — 2026-12-17
+
+### Résumé
+- Une clé API porte une liste de boîtes cochées, mais la barrière ne contrôlait que la boîte NOMMÉE dans la
+  requête. Mesuré sur le staging le 17/12/2026 : une clé limitée à 1 boîte recevait les résultats de 6 boîtes
+  par `GET /api/messages/search?scope=accounts`, la boîte par défaut de l'utilisateur (cochée ou non) sur
+  tout appel sans boîte, et agissait sur une boîte non cochée en la nommant dans le corps pendant que
+  l'URL en nommait une autre. Même code en production. Désormais la liste des boîtes qu'une requête de
+  clé peut toucher vient d'UN seul endroit, et une requête qui désigne mal sa boîte est refusée avant
+  la route. Les sessions humaines sont strictement inchangées.
+
+### Fixed
+- **Fuite entre boîtes par les routes qui agissent sur PLUSIEURS boîtes** (`lib/apiKeyAccounts.ts` →
+  `listReachableAccounts(caller)` / `reachableAccountIds`, la liste accessible de l'utilisateur filtrée par
+  les boîtes de la clé — la même règle que `GET /api/accounts`) : le balayage `scope=accounts` de la
+  recherche (réponse unique ET flux), `GET /api/subscriptions/unsubscribed`, `GET /api/rules`,
+  `GET /api/signatures`, `GET /api/webhooks` sans `account` ne rendent plus que ce qui appartient aux
+  boîtes que la clé atteint (une signature sans boîte reste visible : elle est à l'utilisateur).
+  L'ancienne copie `accessibleAccountIds` de `lib/subscriptions.ts` est supprimée.
+- **Repli « aucune boîte nommée → boîte par défaut »** (`fallbackAccount`, branché dans `GET /api/messages`,
+  `/messages/thread`, `/messages/search`, `/folders`) : pour une clé, la boîte par défaut n'est retenue que
+  si la clé l'atteint, sinon la première boîte possédée qu'elle atteint dans l'ordre de `GET /api/accounts`
+  ; une clé qui n'en atteint aucune reçoit `422 account_required` au lieu d'une boîte non cochée. Pour une
+  session, exactement l'ancien `ORDER BY is_default DESC, created_at ASC LIMIT 1`.
+- **Désaccord entre la boîte contrôlée et la boîte servie** (`accountIdFromRequest`) : la barrière lit TOUTES
+  les désignations (URL, segment de chemin, objet du chemin, corps `account` et `accountId`) et exige
+  qu'elles nomment la MÊME boîte. `?account=A` avec un corps `{ accountId: B }` passait comme A puis la route
+  agissait sur B (mesuré : `UID STORE` et dossier créé sur B) → `422 account_conflict`, dont `field` nomme la
+  désignation qui diverge. Le refus est prononcé dans la barrière (`lib/apiAuth.ts`, motif `input`), donc
+  avant toute route, sans toucher les ~15 routes à corps une à une. Libellé « Boîte mal désignée » dans le
+  journal de l'écran Clés API.
+
+### Changed
+- **Changement de contrat pour les clés API** : `?accountId=` en paramètre d'URL d'une route ouverte au
+  Bearer est refusé en `422 unknown_account_param` (seul `account` nomme une boîte dans une URL). La
+  barrière l'acceptait, puis aucune route ne le lisait et la boîte par défaut était servie en silence. Un
+  client qui l'utilisait doit écrire `?account=`. Les routes réservées à la session qui lisent `accountId`
+  en URL (`/api/drafts`, `/api/track/status`) ne passent pas par là et ne changent pas.
+- **Les refus 422 de désignation** partagent l'enveloppe maison `{ error, code, field, docs }` (`docs` →
+  `docs/API.md#mailbox-access`, bâti sur l'origine configurée) ; une boîte NOMMÉE mais non cochée garde son
+  `403 not_granted`. `docs/API.md` dit la règle et liste les trois codes ; `docs/openapi.json` déclare la
+  réponse `422 MailboxDesignation` sur chaque opération et le schéma `MailboxDesignationError`.
+
+### Tests
+- `scripts/check-api-key-account-scope.mjs` (HTTP réel sur le serveur de dev, base locale, deux faux IMAP,
+  comptes et clés synthétiques) : 18 bras « fuite » rouges avant le correctif (le 19ᵉ, ajouté ensuite,
+  mesure le même refus de barrière), 25 bras verts après dont 6 de non-régression (session et clé
+  « toutes boîtes » inchangées, 403 sur une boîte nommée non cochée).
+- `scripts/check-api-docs.mjs` : les codes de refus lus dans le source de `lib/apiKeyAccounts.ts` doivent
+  chacun avoir une ligne de tableau sous l'ancre vers laquelle le refus pointe, l'ancre doit être un titre
+  du document, et le contrat doit nommer chaque code (`--break=accountcode`).
+
+---
+
 ## [Unreleased] — fork Yumi-Lab — 2026-12-17
 
 ### Fixed
