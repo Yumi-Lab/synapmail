@@ -80,6 +80,35 @@ Every other mailbox is closed. A refusal is a `403` naming the mailbox, the same
   "missingAccountReason": "not_granted" }
 ```
 
+#### A request that names no mailbox still stays inside the key's
+
+The list above bounds **every** answer, not only the mailbox a request names. A key limited to one mailbox never receives anything of another, under any of these forms (each of these was measured as a leak before this rule, on the code production was running):
+
+- **A sweep.** `GET /api/messages/search?scope=accounts` — the single JSON answer and the `stream=1` form alike — sweeps the mailboxes the key reaches, never the whole list of its owner. `accounts` in the coverage block counts those.
+- **A list without `account`.** `GET /api/rules`, `GET /api/signatures`, `GET /api/webhooks` and `GET /api/subscriptions/unsubscribed` return only the objects bound to a mailbox the key reaches (a signature bound to no mailbox stays visible: it is the user's, not a mailbox's).
+- **The fallback mailbox.** Where omitting `account` means "the caller's default mailbox" (`GET /api/messages`, `GET /api/messages/thread`, `GET /api/messages/search`, `GET /api/folders`), a key gets its owner's default mailbox only if it reaches it; otherwise the first of its owner's own mailboxes it reaches, in the order `GET /api/accounts` shows (default first, then oldest). A key that reaches none of its owner's **own** mailboxes is refused with `422 account_required` — a received (shared) mailbox is never an implicit default, name it.
+
+One list, one place: `listReachableAccounts` in `lib/apiKeyAccounts.ts` — the owner's accessible mailboxes narrowed to the key's — is what the sweep, the lists and the fallback read. A **human session is unchanged**: it reads its whole list, as before.
+
+#### One mailbox per request, under one name
+
+A request names its mailbox in the URL as `?account=<id>`, in a JSON body as `accountId` (or `account`), or in the path (`/api/accounts/<id>`, or the id of a rule/signature/webhook/document that belongs to a mailbox). The gate reads **every** place a key's request may name one, before the route runs, and they must all name the **same** mailbox — so the mailbox the gate checked is the mailbox the route acts on, whichever name that route reads. A request that breaks this is refused in `422`, before anything is read or written, with the envelope every refusal of this kind shares:
+
+```json
+{ "error": "unknown URL parameter accountId: name the mailbox with account",
+  "code": "unknown_account_param",
+  "field": "accountId",
+  "docs": "https://<instance>/api/docs#mailbox-access" }
+```
+
+| `code` | When | `field` |
+|---|---|---|
+| `unknown_account_param` | the URL carries `?accountId=`: only `account` names a mailbox in a URL. The gate used to accept both there, then the route read `?account=` only and served the default mailbox. | the URL parameter to drop (`accountId`) |
+| `account_conflict` | two designations name two mailboxes — `?account=A` with a body `{ "accountId": "B" }`, a body naming both, a path object of one mailbox with a body naming another. The gate used to check the first and the route acted on the second. | the designation that disagrees with the first one read (`body.accountId`, `account`, `path`…) |
+| `account_required` | the request names no mailbox, the route would fall back to the default one, and the key reaches none of its owner's own mailboxes | `account` — the URL parameter to add |
+
+`code` is stable and never renamed; `error` says what to change; `docs` points here. A mailbox that IS named but not granted keeps its `403 not_granted` above: that one is a missing right, this one is a malformed request. These refusals apply to key requests only; a session request is read by the route as before.
+
 #### A shared mailbox, and what a key may do with it
 
 The list you can tick is the list of mailboxes you can **reach**, not the ones you **own**: a mailbox shared with you appears there, so someone whose mailboxes are all shared can still give a key something to work on. The screen says where each one comes from.
@@ -134,6 +163,7 @@ The prose here stays the reference for the side effects and the error cases a co
 - `404 Not Found` — resource doesn't exist, or exists but isn't owned by the caller (ownership is enforced by a `WHERE ... AND user_id = $N` / `account_id` join on every query — a foreign id you don't own reads as 404, not 403).
 - `400 Bad Request` — missing/invalid required fields.
 - `409 Conflict` — duplicate unique constraint (e.g. registering an email that already exists).
+- `422 Unprocessable Entity` — a well-formed request the server refuses on its content, in the house envelope `{ error, code, field, docs }`: a mailbox named under the wrong parameter, twice, or not at all for a key that has no default — see [Mailbox access](#mailbox-access) for the codes.
 - `500 Internal Server Error` — `{ error: String(err) }`, generally an upstream IMAP/SMTP/DB failure.
 
 No rate limiting yet on Bearer keys — a single key can drive as much traffic as the underlying IMAP/SMTP servers allow.
@@ -298,7 +328,7 @@ OAuth2 callback. Validates `state` against the cookie, exchanges `code` for toke
 ## Folders
 
 ### `GET /api/folders?account=<id>` 🔑 Bearer (`folders:read`)
-Lists the IMAP folder tree for one account (defaults to the caller's default account if `account` is omitted). Special-use folders (`inbox`/`sent`/`drafts`/`spam`/`trash`) are detected via RFC 6154 flags first, then a localized (FR/EN) name/path regex fallback, and sorted first in that order; Outlook system folders (Sync Issues, Conflicts, Outbox, Calendar, …) are filtered out entirely.
+Lists the IMAP folder tree for one account (defaults to the caller's default account if `account` is omitted — for a key, the first mailbox it reaches, see [Mailbox access](#mailbox-access)). Special-use folders (`inbox`/`sent`/`drafts`/`spam`/`trash`) are detected via RFC 6154 flags first, then a localized (FR/EN) name/path regex fallback, and sorted first in that order; Outlook system folders (Sync Issues, Conflicts, Outbox, Calendar, …) are filtered out entirely.
 
 **Response** `{ data: FolderInfo[] }`
 ```ts
@@ -403,7 +433,7 @@ interface HiddenContentReport {
 ### `GET /api/messages?account=&folder=&page=&perPage=&filter=` 🔑 Bearer (`messages:read`)
 Paginated list for one folder. Live IMAP fetch (with `messages_cache` reconciliation on page 1 — see CLAUDE.md's IMAP section), not a DB-only read.
 
-**Query params**: `account` (id, optional — defaults to the default account), `folder` (default `INBOX`), `page` (default `1`), `perPage` (default `30`), `filter` (`all` | `unread` | `starred`, default `all`).
+**Query params**: `account` (id, optional — defaults to the default account; for a key, the first mailbox it reaches, see [Mailbox access](#mailbox-access)), `folder` (default `INBOX`), `page` (default `1`), `perPage` (default `30`), `filter` (`all` | `unread` | `starred`, default `all`).
 
 **Response** ⚠ non-standard envelope — bare object, not `{ data }`:
 ```ts
@@ -491,9 +521,9 @@ Server-side IMAP `SEARCH` over `from`, `to`, `cc` and `subject` — **not** the 
 |---|---|---|
 | `folder` (default) | the one `folder` (defaults to `INBOX`) of the one account | ignored — a single folder has nothing to stagger |
 | `all` | **every folder** of the one account, most-useful first (inbox, sent, then freshest) | optional |
-| `accounts` | **every folder of every accessible mailbox** (owned + shared), active mailbox first, two passes per mailbox (inbox+sent of each, then the rest), at most 3 mailboxes swept at once | optional |
+| `accounts` | **every folder of every accessible mailbox** (owned + shared; for a key, only those it reaches), active mailbox first, two passes per mailbox (inbox+sent of each, then the rest), at most 3 mailboxes swept at once | optional |
 
-`account` names the mailbox to search under `folder`/`all`; under `accounts` it only decides which mailbox is swept **first** — the set swept is always the caller's accessible mailboxes.
+`account` names the mailbox to search under `folder`/`all`; under `accounts` it only decides which mailbox is swept **first** — the set swept is always the caller's accessible mailboxes: all of them for a session, only the ones the key reaches for a Bearer call (see [Mailbox access](#mailbox-access)).
 
 **`stream=1`** (scopes `all` and `accounts`) — an **opt-in of the caller, Bearer keys included**: never sent, the answer stays the one JSON object below, whatever the scope. Sent, the response becomes `application/x-ndjson` (read the `Content-Type` before calling `json()` on the body): one JSON object per folder covered, as it completes, plus a final `{ unreachable: string[] }` line if a mailbox could not be opened. Each line carries `messages`, `total`, `folder`, `searched`/`folders` (and, under `accounts`, `accountId`, `accountEmail`, `accounts`). Use it for a progressive UI; the caller aggregates and de-duplicates by `accountId`+`folder`+`uid`. Under `accounts`, each line carries the `aiSafety` wrapper **of its own mailbox** — a chunk from a mailbox with the guard off never inherits it from a guarded mailbox swept earlier; the aggregated (non-stream) response carries it as soon as any swept mailbox has the guard on.
 
