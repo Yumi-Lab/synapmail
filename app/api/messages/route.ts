@@ -3,6 +3,7 @@ import type { MailListFilter } from '@/lib/flags'
 import { authorize } from '@/lib/apiAuth'
 import { query } from '@/lib/db'
 import { getAccessibleAccount } from '@/lib/accountAccess'
+import { fallbackAccount } from '@/lib/apiKeyAccounts'
 import { listMessages } from '@/lib/imap'
 import { FOCUS_SCAN, FOCUS_THRESHOLD, imapFilterOf, withPriority } from '@/lib/focus'
 import { FOCUS_FILTER, PRIORITY_SORT, byPriorityThenDate } from '@/lib/flags'
@@ -39,11 +40,9 @@ async function getHandler(req: Request) {
     if (accountParam) {
       account = await getAccessibleAccount(accountParam, authCtx.id, [])
     } else {
-      const rows = await query<AccountRow>(
-        `SELECT * FROM email_accounts WHERE user_id = $1 ORDER BY is_default DESC, created_at ASC LIMIT 1`,
-        [authCtx.id]
-      )
-      account = rows[0] ?? null
+      const fallback = await fallbackAccount(req, authCtx)
+      if ('refused' in fallback) return fallback.refused
+      account = fallback.account
     }
 
     if (!account) {

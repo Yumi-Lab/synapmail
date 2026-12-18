@@ -4,7 +4,7 @@ import { auth } from '@/lib/auth'
 import { query } from '@/lib/db'
 import { API_SCOPES, type ApiScope, accountPermissionForRequest, scopeForRequest } from '@/lib/apiScopes'
 import { getAccessibleAccount, type AccountPermission } from '@/lib/accountAccess'
-import { accountIdFromRequest, keyReachesAccount } from '@/lib/apiKeyAccounts'
+import { accountIdFromRequest, keyReachesAccount, refuseAccountInput, type AccountInputRefusal } from '@/lib/apiKeyAccounts'
 import { clientIp, noteAccount, noteDenial, openLog } from '@/lib/apiLog'
 import { ipAllowed, type IpRule } from '@/lib/apiKeyIpRules'
 
@@ -27,6 +27,7 @@ type Denial =
   | { reason: 'account'; accountId: string }
   | { reason: 'share'; accountId: string; permission: AccountPermission | null }
   | { reason: 'ip'; ip: string }
+  | { reason: 'input'; refusal: AccountInputRefusal }
 type Resolution = { ctx: AuthContext } | { denied: Denial }
 
 /**
@@ -84,7 +85,9 @@ async function resolve(req: Request): Promise<Resolution> {
   // quelle capacité, celle-ci dit sur quelle boîte. Une requête qui ne désigne aucune
   // boîte passe — c'est le cas de `POST /api/accounts`, qui en CRÉE une, et des routes
   // qui n'en prennent pas. Voir lib/apiKeyAccounts.ts.
-  const accountId = await accountIdFromRequest(req)
+  const designation = await accountIdFromRequest(req)
+  if ('refused' in designation) return { denied: { reason: 'input', refusal: designation.refused } }
+  const accountId = designation.accountId
   noteAccount(req, accountId)
   if (accountId && !(await keyReachesAccount(apiKeyId, accountId))) {
     return { denied: { reason: 'account', accountId } }
@@ -126,7 +129,7 @@ async function resolveAndNote(req: Request): Promise<Resolution> {
   const result = await resolve(req)
   if ('denied' in result) {
     const d = result.denied
-    noteDenial(req, d.reason, d.reason === 'scope' ? d.scope : d.reason === 'account' || d.reason === 'share' ? d.accountId : d.reason === 'ip' ? d.ip : null)
+    noteDenial(req, d.reason, d.reason === 'scope' ? d.scope : d.reason === 'account' || d.reason === 'share' ? d.accountId : d.reason === 'ip' ? d.ip : d.reason === 'input' ? d.refusal.code : null)
   }
   return result
 }
@@ -180,6 +183,10 @@ export async function authorize(req: Request): Promise<{ ctx: AuthContext } | { 
       ),
     }
   }
+  // A request that names its mailbox two ways, or under the wrong name, is an input
+  // error, not a missing right: 422 in the house envelope, never a 403 that would send
+  // the owner ticking a mailbox the key already reaches.
+  if (result.denied.reason === 'input') return { denied: refuseAccountInput(req, result.denied.refusal) }
   if (result.denied.reason === 'account') {
     const accountId = result.denied.accountId
     return {
