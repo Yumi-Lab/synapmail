@@ -34,19 +34,25 @@
  * a@b.c⏎ <a@b.c>` (the address, then a folded `<address>`): 845 rows with no recipient,
  * 914 messages IMAP `SEARCH TO` found and the index did not. The index must be a
  * superset of the server's search, so `rowOf` reads the addresses from the envelope when
- * it carries any, else from the raw header through mailparser. Rows written before this
- * are caught up once per folder (`addresses_backfilled_at`), only the empty ones.
+ * it carries any, else from the raw header through mailparser — and, for a field the
+ * envelope left empty, also keeps the header's whole decoded text in `raw_addresses`,
+ * searched but never shown: mailparser's parse of a header the server gave up on can
+ * be PARTIAL (staging: `From: Name <a@gmail.com<0612345678<<>` parses to the name and
+ * `0612345678<<`, the address is gone — 33 messages the server found and the index did
+ * not). Rows written by an earlier shape of `rowOf` are caught up once per folder and
+ * per `ADDRESS_CATCH_UP_GENERATION`, by UID list, never the whole folder.
  *
  * Writes made BY SynapMail (delete, move, flags — unit, bulk, rules) do not wait for
  * regime 3: the mutation functions of `lib/imap.ts` update the index themselves, through
  * `lib/searchIndex.ts`.
  */
 import type { FetchMessageObject, FetchQueryObject, ImapFlow } from 'imapflow'
-import { simpleParser, type AddressObject } from 'mailparser'
+import { simpleParser, type AddressObject, type ParsedMail } from 'mailparser'
 import { toImapConfig, type ImapAccountRow } from './accounts'
 import { query } from './db'
 import { FLAG_IMAP_FLAG } from './flags'
 import { attachmentNames, createClient, detectAttachments, messageDate } from './imap'
+import { decodeEncodedWords } from './subscriptions'
 
 /** Envelopes per `UID FETCH` of the first pass. */
 export const INDEX_BATCH_SIZE = 500
@@ -56,12 +62,20 @@ export const INDEX_INTERVAL_MS = 2 * 60_000
 export const INDEX_RECONCILE_INTERVAL_MS = 6 * 60 * 60_000
 
 /** The header fields fetched raw, next to the envelope — address headers only, never a body. */
-export const RAW_ADDRESS_HEADERS = ['From', 'To', 'Cc']
+export const RAW_ADDRESS_HEADERS = ['From', 'To', 'Cc'] as const
+
+/**
+ * Which rows `indexFolder` fetches again, once per folder, after the first pass is
+ * complete — a new shape of `rowOf` raises it, `catchUpUids` names the rows concerned:
+ *   1 — an empty recipient or sender (the envelope had been trusted alone);
+ *   2 — an address column without `@` (the raw header parsed partially, its text not kept).
+ */
+export const ADDRESS_CATCH_UP_GENERATION = 2
 
 /** The ONLY fetch query of the indexer: envelope, structure and the raw address headers. */
 const FETCH_QUERY: FetchQueryObject = {
   uid: true, flags: true, envelope: true, bodyStructure: true, internalDate: true, size: true,
-  headers: RAW_ADDRESS_HEADERS,
+  headers: [...RAW_ADDRESS_HEADERS],
 }
 
 type CursorRow = {
@@ -69,7 +83,7 @@ type CursorRow = {
   last_uid: string
   complete: boolean
   reconciled_at: string | null
-  addresses_backfilled_at: string | null
+  address_catch_up_generation: number
 }
 
 type IndexRow = {
@@ -80,6 +94,7 @@ type IndexRow = {
   from_address: string
   to_text: string
   cc_text: string
+  raw_addresses: string
   subject: string
   is_read: boolean
   is_starred: boolean
@@ -95,6 +110,8 @@ type Address = { name?: string; address?: string }
 const addressText = (list: ReadonlyArray<Address>): string =>
   list.map(a => (a.name && a.address ? `${a.name} <${a.address}>` : a.name || a.address || '')).join(', ')
 
+const hasAddress = (envelope: ReadonlyArray<Address> | undefined): envelope is ReadonlyArray<Address> => Boolean(envelope?.some(a => a.address))
+
 /**
  * The envelope's list when the server parsed at least one address out of the header,
  * else what mailparser reads in the raw header (RFC 2047 words decoded). A raw header
@@ -102,7 +119,12 @@ const addressText = (list: ReadonlyArray<Address>): string =>
  * term stays findable either way.
  */
 const addresses = (envelope: ReadonlyArray<Address> | undefined, raw: AddressObject | AddressObject[] | undefined): Address[] =>
-  (envelope?.some(a => a.address) ? [...envelope] : ([] as AddressObject[]).concat(raw ?? []).flatMap(h => h.value))
+  (hasAddress(envelope) ? [...envelope] : ([] as AddressObject[]).concat(raw ?? []).flatMap(h => h.value))
+
+/** A raw header field as one line of text: unfolded, RFC 2047 words decoded. */
+const headerText = (raw: ParsedMail, field: string): string =>
+  raw.headerLines.filter(h => h.key === field.toLowerCase())
+    .map(h => decodeEncodedWords(h.line.replace(/^[^:]*:/, '').replace(/\r?\n[ \t]+/g, ' ').trim())).join(', ')
 
 /**
  * Postgres stores neither U+0000 in `text` nor `\u0000` in `jsonb`: one such header
@@ -117,6 +139,7 @@ async function rowOf(msg: FetchMessageObject): Promise<IndexRow> {
   const structure = msg.bodyStructure as unknown as Record<string, unknown> | undefined
   const raw = await simpleParser(msg.headers ?? Buffer.alloc(0))
   const from = addresses(env?.from, raw.from)[0]
+  const lost = RAW_ADDRESS_HEADERS.filter(h => !hasAddress(env?.[h.toLowerCase() as Lowercase<typeof h>]))
   return withoutNul({
     uid: Number(msg.uid),
     message_id: env?.messageId ?? null,
@@ -125,6 +148,7 @@ async function rowOf(msg: FetchMessageObject): Promise<IndexRow> {
     from_address: from?.address ?? '',
     to_text: addressText(addresses(env?.to, raw.to)),
     cc_text: addressText(addresses(env?.cc, raw.cc)),
+    raw_addresses: lost.map(h => headerText(raw, h)).filter(Boolean).join('\n'),
     subject: env?.subject ?? '',
     is_read: msg.flags?.has('\\Seen') ?? false,
     is_starred: msg.flags?.has(FLAG_IMAP_FLAG) ?? false,
@@ -147,14 +171,17 @@ async function fetchRows(client: ImapFlow, range: string, afterUid: number): Pro
 }
 
 /**
- * The rows written before the raw address headers were fetched, where the server's
- * envelope had left the recipient or the sender empty — fetched again, by UID list, in
- * batches; never the whole folder. ponytail: an empty `cc_text` is the norm (no Cc at
- * all), so a row whose only lost field is the Cc is not told apart and stays as it is.
+ * The rows an earlier shape of `rowOf` may have left short (`ADDRESS_CATCH_UP_GENERATION`):
+ * a sender or recipient column without any `@` — empty, or the leftovers of a partial
+ * parse (`0612345678<<`), the server's envelope never yields that. Fetched again by UID
+ * list, in batches; never the whole folder. ponytail: a column that kept an `@` yet lost
+ * a word of its header (`<a@b<c@d>`) is not told apart, nor is a row whose only lost
+ * field is the Cc (an empty `cc_text` is the norm); both wait for a rebuild of the folder.
  */
-const emptyAddressUids = async (accountId: string, folder: string): Promise<number[]> =>
+const catchUpUids = async (accountId: string, folder: string): Promise<number[]> =>
   (await query<{ uid: string }>(
-    `SELECT uid FROM search_index WHERE account_id = $1 AND folder = $2 AND (to_text = '' OR from_address = '') ORDER BY uid`,
+    `SELECT uid FROM search_index WHERE account_id = $1 AND folder = $2
+       AND (from_address NOT LIKE '%@%' OR to_text NOT LIKE '%@%' OR (cc_text <> '' AND cc_text NOT LIKE '%@%')) ORDER BY uid`,
     [accountId, folder]
   )).map(r => Number(r.uid))
 
@@ -162,17 +189,17 @@ async function upsertRows(accountId: string, folder: string, uidValidity: number
   if (!rows.length) return
   await query(
     `INSERT INTO search_index (account_id, folder, uid, uid_validity, message_id, date, from_name, from_address,
-                               to_text, cc_text, subject, is_read, is_starred, size, has_attachments,
+                               to_text, cc_text, raw_addresses, subject, is_read, is_starred, size, has_attachments,
                                attachment_names, in_reply_to)
-     SELECT $1, $2, r.uid, $3, r.message_id, r.date, r.from_name, r.from_address, r.to_text, r.cc_text,
+     SELECT $1, $2, r.uid, $3, r.message_id, r.date, r.from_name, r.from_address, r.to_text, r.cc_text, r.raw_addresses,
             r.subject, r.is_read, r.is_starred, r.size, r.has_attachments, r.attachment_names, r.in_reply_to
        FROM jsonb_to_recordset($4::jsonb) AS r(uid BIGINT, message_id TEXT, date TIMESTAMPTZ, from_name TEXT,
-            from_address TEXT, to_text TEXT, cc_text TEXT, subject TEXT, is_read BOOLEAN, is_starred BOOLEAN,
-            size INTEGER, has_attachments BOOLEAN, attachment_names TEXT, in_reply_to TEXT)
+            from_address TEXT, to_text TEXT, cc_text TEXT, raw_addresses TEXT, subject TEXT, is_read BOOLEAN,
+            is_starred BOOLEAN, size INTEGER, has_attachments BOOLEAN, attachment_names TEXT, in_reply_to TEXT)
      ON CONFLICT (account_id, folder, uid) DO UPDATE SET
        uid_validity = EXCLUDED.uid_validity, message_id = EXCLUDED.message_id, date = EXCLUDED.date,
        from_name = EXCLUDED.from_name, from_address = EXCLUDED.from_address, to_text = EXCLUDED.to_text,
-       cc_text = EXCLUDED.cc_text, subject = EXCLUDED.subject, is_read = EXCLUDED.is_read,
+       cc_text = EXCLUDED.cc_text, raw_addresses = EXCLUDED.raw_addresses, subject = EXCLUDED.subject, is_read = EXCLUDED.is_read,
        is_starred = EXCLUDED.is_starred, size = EXCLUDED.size, has_attachments = EXCLUDED.has_attachments,
        attachment_names = EXCLUDED.attachment_names, in_reply_to = EXCLUDED.in_reply_to, indexed_at = NOW()`,
     [accountId, folder, uidValidity, JSON.stringify(rows)]
@@ -194,18 +221,19 @@ const refreshFlags = (accountId: string, folder: string, seen: number[], flagged
   )
 
 const saveCursor = (accountId: string, folder: string, c: {
-  uidValidity: number; lastUid: number; messageCount: number; complete: boolean; reconciled: boolean; backfilled: boolean
+  uidValidity: number; lastUid: number; messageCount: number; complete: boolean; reconciled: boolean; caughtUp: boolean
 }) =>
   query(
     `INSERT INTO search_index_folders (account_id, folder, uid_validity, last_uid, message_count, complete, synced_at,
-                                       reconciled_at, addresses_backfilled_at)
-     VALUES ($1, $2, $3, $4, $5, $6, NOW(), CASE WHEN $7 THEN NOW() END, CASE WHEN $8 THEN NOW() END)
+                                       reconciled_at, address_catch_up_generation)
+     VALUES ($1, $2, $3, $4, $5, $6, NOW(), CASE WHEN $7 THEN NOW() END, COALESCE($8::int, 0))
      ON CONFLICT (account_id, folder) DO UPDATE SET
        uid_validity = EXCLUDED.uid_validity, last_uid = EXCLUDED.last_uid, message_count = EXCLUDED.message_count,
        complete = EXCLUDED.complete, synced_at = NOW(),
        reconciled_at = CASE WHEN $7 THEN NOW() ELSE search_index_folders.reconciled_at END,
-       addresses_backfilled_at = CASE WHEN $8 THEN NOW() ELSE search_index_folders.addresses_backfilled_at END`,
-    [accountId, folder, c.uidValidity, c.lastUid, c.messageCount, c.complete, c.reconciled, c.backfilled]
+       address_catch_up_generation = COALESCE($8::int, search_index_folders.address_catch_up_generation)`,
+    [accountId, folder, c.uidValidity, c.lastUid, c.messageCount, c.complete, c.reconciled,
+      c.caughtUp ? ADDRESS_CATCH_UP_GENERATION : null]
   )
 
 const stillEnabled = async (accountId: string): Promise<boolean> =>
@@ -219,7 +247,7 @@ async function indexFolder(client: ImapFlow, accountId: string, folder: string):
   const uidValidity = Number(box.uidValidity ?? 0)
   const highestUid = Number(box.uidNext ?? 1) - 1
   const [known] = await query<CursorRow>(
-    'SELECT uid_validity, last_uid, complete, reconciled_at, addresses_backfilled_at FROM search_index_folders WHERE account_id = $1 AND folder = $2',
+    'SELECT uid_validity, last_uid, complete, reconciled_at, address_catch_up_generation FROM search_index_folders WHERE account_id = $1 AND folder = $2',
     [accountId, folder]
   )
   let cursor: CursorRow | undefined = known
@@ -228,8 +256,8 @@ async function indexFolder(client: ImapFlow, accountId: string, folder: string):
     cursor = undefined
   }
   let lastUid = cursor ? Number(cursor.last_uid) : 0
-  const save = (complete: boolean, reconciled: boolean, backfilled = false) =>
-    saveCursor(accountId, folder, { uidValidity, lastUid, messageCount: box.exists, complete, reconciled, backfilled })
+  const save = (complete: boolean, reconciled: boolean, caughtUp = false) =>
+    saveCursor(accountId, folder, { uidValidity, lastUid, messageCount: box.exists, complete, reconciled, caughtUp })
 
   if (!cursor?.complete) {
     const all = await uidList(client, 'all')
@@ -252,13 +280,14 @@ async function indexFolder(client: ImapFlow, accountId: string, folder: string):
     await upsertRows(accountId, folder, uidValidity, rows)
     if (rows.length) lastUid = rows[rows.length - 1].uid
   }
-  // Once per folder, the first round after the pass is complete: a pass may have been
-  // resumed by this code with rows below the cursor written by the one before it.
-  const backfillDue = !cursor.addresses_backfilled_at
-  if (backfillDue) {
-    const empty = await emptyAddressUids(accountId, folder)
-    for (let i = 0; i < empty.length; i += INDEX_BATCH_SIZE) {
-      const chunk = empty.slice(i, i + INDEX_BATCH_SIZE)
+  // Once per folder and per generation, the first round after the pass is complete: a
+  // pass may have been resumed by this code with rows below the cursor written by the
+  // one before it.
+  const catchUpDue = cursor.address_catch_up_generation < ADDRESS_CATCH_UP_GENERATION
+  if (catchUpDue) {
+    const stale = await catchUpUids(accountId, folder)
+    for (let i = 0; i < stale.length; i += INDEX_BATCH_SIZE) {
+      const chunk = stale.slice(i, i + INDEX_BATCH_SIZE)
       await upsertRows(accountId, folder, uidValidity, await fetchRows(client, chunk.join(','), 0))
     }
   }
@@ -268,7 +297,7 @@ async function indexFolder(client: ImapFlow, accountId: string, folder: string):
     await pruneDead(accountId, folder, await uidList(client, 'all'))
     await refreshFlags(accountId, folder, await uidList(client, 'seen'), await uidList(client, 'flagged'))
   }
-  await save(true, reconcileDue, backfillDue)
+  await save(true, reconcileDue, catchUpDue)
 }
 
 /** One round on ONE mailbox, over one connection. Throws when the server cannot be reached. */

@@ -23,7 +23,7 @@
 import { query, transaction, trigramAvailable } from '@/lib/db'
 import { DEFAULT_FLAG_KEY } from '@/lib/flags'
 import { SEARCH_RESULT_LIMIT } from '@/lib/search'
-import { SEARCH_INDEX_ATTACHMENTS_SQL, SEARCH_INDEX_FIELD_SQL } from '@/lib/searchIndexFields'
+import { SEARCH_INDEX_ATTACHMENTS_SQL, SEARCH_INDEX_FIELD_SQL, SEARCH_INDEX_RAW_ADDRESSES_SQL } from '@/lib/searchIndexFields'
 import type { EmailAddress, Message } from '@/types/email'
 
 export interface SearchIndexStatus {
@@ -123,7 +123,7 @@ export async function indexedFolders(accountId: string | undefined): Promise<Map
 }
 
 /** Every expression a search matches: the four contract fields, plus the attachment names. */
-const SEARCHED_SQL = [...Object.values(SEARCH_INDEX_FIELD_SQL), SEARCH_INDEX_ATTACHMENTS_SQL]
+const SEARCHED_SQL = [...Object.values(SEARCH_INDEX_FIELD_SQL), SEARCH_INDEX_ATTACHMENTS_SQL, SEARCH_INDEX_RAW_ADDRESSES_SQL]
 
 /** A term as an `ILIKE` pattern: substring, case-insensitive — what IMAP `SEARCH` does. */
 const likePattern = (term: string): string => `%${term.replace(/[\\%_]/g, ch => `\\${ch}`)}%`

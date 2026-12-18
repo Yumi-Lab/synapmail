@@ -106,11 +106,24 @@ serveur : l'indexeur demande donc aussi les en-têtes bruts `From`, `To`, `Cc` (
 `BODY.PEEK[HEADER.FIELDS (From To Cc)]` — ces trois champs seulement) et, pour chaque champ, prend
 l'ENVELOPE quand elle porte au moins une adresse, sinon ce que `mailparser` lit dans l'en-tête brut (mots
 RFC 2047 décodés) ; un en-tête brut sans aucune adresse analysable est gardé comme son texte décodé, pour
-que le terme reste trouvable. Les lignes écrites avant cette lecture sont rattrapées UNE fois par dossier
-(`search_index_folders.addresses_backfilled_at`, au premier tour où le dossier est complet) : seules les
-lignes à destinataire ou expéditeur vide sont redemandées, par liste d'UID — jamais le dossier entier.
-Une ligne dont seule la copie (`Cc`) a été perdue n'est pas distinguable d'un message sans `Cc` et n'est
-pas rattrapée.
+que le terme reste trouvable. L'analyse de `mailparser` peut elle aussi être PARTIELLE sur un en-tête que
+le serveur a refusé — mesuré sur le staging avec des formulaires web mal écrits, `From: Nom
+<a@gmail.com<0612345678<<>` : le nom est gardé, l'adresse devient `0612345678<<` et `a@gmail.com`
+disparaît ; 33 messages que le serveur trouvait pour « gmail » et que l'index ratait. Pour tout champ
+dont l'ENVELOPE est vide, le texte décodé de l'en-tête brut ENTIER (déplié, mots RFC 2047 décodés) est
+donc aussi stocké dans la colonne `raw_addresses`, cherchée avec les autres et jamais affichée : les
+colonnes analysées servent l'affichage (nom, adresse), le texte brut garantit la recherche. Un champ que
+le serveur a su analyser n'y écrit rien.
+
+Les lignes écrites par une forme antérieure de l'indexeur sont rattrapées UNE fois par dossier et par
+génération (`search_index_folders.address_catch_up_generation`, comparée à `ADDRESS_CATCH_UP_GENERATION`
+dans `lib/searchIndexer.ts`, au premier tour où le dossier est complet) : seules les lignes dont une
+colonne d'expéditeur ou de destinataire ne contient aucun `@` (vide, ou reste d'une analyse partielle —
+l'ENVELOPE du serveur ne produit jamais cela) sont redemandées, par liste d'UID — jamais le dossier
+entier. Génération 1 : destinataire ou expéditeur vide ; génération 2 : colonne d'adresse sans `@`, texte
+brut non conservé. Une colonne qui a gardé un `@` mais perdu un mot de son en-tête (`<a@b<c@d>`), ou une
+ligne dont seule la copie (`Cc`) a été perdue, n'est pas distinguable et n'est pas rattrapée : elle attend
+une reconstruction du dossier (UIDVALIDITY changée, ou désactiver puis réactiver l'index).
 
 **Ce qui n'est JAMAIS indexé** : le corps, une partie du corps, un aperçu du corps. L'indexeur n'envoie
 qu'une seule forme de `FETCH` (UID, FLAGS, ENVELOPE, BODYSTRUCTURE, INTERNALDATE, RFC822.SIZE et la seule
