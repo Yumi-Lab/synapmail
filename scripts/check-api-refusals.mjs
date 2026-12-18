@@ -12,8 +12,9 @@
  *
  *   A. per route: a non-UUID `account`, a non-numeric uid, an unknown parameter,
  *      a non-integer page → `422 { error, code, field, docs }`, the message names
- *      the value and the accepted shape, `accountId` is told to use `account`, no
- *      database nor IMAP call was made;
+ *      the value and the accepted shape, `accountId` gets the gate's own refusal
+ *      (`unknown_account_param`, link `#mailbox-access` — one code for a key or a
+ *      session), no database nor IMAP call was made;
  *   B. the web client is never refused: every URL shape the client builds
  *      (audited in PROGRESS.md, cited by file) replays against the handlers
  *      without a 422, and the cited source still builds exactly those parameters —
@@ -54,7 +55,8 @@ const STUBS = {
 export const authenticate = async () => ({ id: 'user-bench', role: 'user' })`,
   'lib/db': recording(['query', 'transaction'], () => '[]') + `\nexport const trigramAvailable = async () => false`,
   'lib/accountAccess': recording(['getAccessibleAccount'], () => JSON.stringify(ACCOUNT)) +
-    '\n' + recording(['listAccessibleAccounts'], () => `[${JSON.stringify(ACCOUNT)}]`),
+    '\n' + recording(['listAccessibleAccounts'], () => `[${JSON.stringify(ACCOUNT)}]`) +
+    `\nexport const ACCESSIBLE_ACCOUNT_IDS = '(SELECT NULL)'`,
   'lib/imap': recording(['listMessages', 'searchMessages', 'getMessage', 'deleteMessage', 'markRead', 'setFlagBulk',
     'getAttachmentContent', 'listFolders', 'searchMessagesIn', 'listFolderPasses',
     'createFolder', 'renameFolder', 'deleteFolder'],
@@ -121,7 +123,7 @@ const BAD_ID = 'someone@example.invalid'
 expectRefusal('GET /api/messages, e-mail as account', await call(messages.GET, `/api/messages?account=${encodeURIComponent(BAD_ID)}`),
   { code: 'invalid_id', field: 'account', anchor: 'messages', mentions: [BAD_ID, 'UUID'] })
 expectRefusal('GET /api/messages, accountId instead of account', await call(messages.GET, `/api/messages?accountId=${UUID}`),
-  { code: 'unknown_param', field: 'accountId', anchor: 'messages', mentions: ['`accountId`', 'use `account`'] })
+  { code: 'unknown_account_param', field: 'accountId', anchor: 'mailboxAccess', mentions: ['accountId', 'name the mailbox with account'] })
 expectRefusal('GET /api/messages, unknown parameter', await call(messages.GET, `/api/messages?account=${UUID}&mailbox=INBOX`),
   { code: 'unknown_param', field: 'mailbox', anchor: 'messages', mentions: ['`mailbox`', MESSAGES_PARAMS.join(', ')] })
 expectRefusal('GET /api/messages, page=abc', await call(messages.GET, `/api/messages?account=${UUID}&page=abc`),
@@ -139,7 +141,7 @@ expectRefusal('GET /api/messages/12, e-mail as account', await call(message.GET,
 expectRefusal('GET /api/messages/12/attachment/0, uid 12abc', await call(attachment.GET, `/api/messages/12abc/attachment/0?account=${UUID}`, { params: { id: '12abc', partId: '0' } }),
   { code: 'invalid_uid', field: 'id', anchor: 'attachment' })
 expectRefusal('GET /api/messages/search, accountId', await call(search.GET, `/api/messages/search?q=invoice&accountId=${UUID}`),
-  { code: 'unknown_param', field: 'accountId', anchor: 'search', mentions: ['use `account`'] })
+  { code: 'unknown_account_param', field: 'accountId', anchor: 'mailboxAccess', mentions: ['name the mailbox with account'] })
 expectRefusal('GET /api/messages/search, e-mail as account', await call(search.GET, `/api/messages/search?q=invoice&account=${BAD_ID}`),
   { code: 'invalid_id', field: 'account', anchor: 'search' })
 expectRefusal('GET /api/messages/thread, unknown parameter', await call(thread.GET, `/api/messages/thread?subject=hello&account=${UUID}&page=2`),
@@ -147,7 +149,7 @@ expectRefusal('GET /api/messages/thread, unknown parameter', await call(thread.G
 expectRefusal('GET /api/folders, e-mail as account', await call(folders.GET, `/api/folders?account=${BAD_ID}`),
   { code: 'invalid_id', field: 'account', anchor: 'folders' })
 expectRefusal('GET /api/folders, accountId', await call(folders.GET, `/api/folders?accountId=${UUID}`),
-  { code: 'unknown_param', field: 'accountId', anchor: 'folders', mentions: ['use `account`'] })
+  { code: 'unknown_account_param', field: 'accountId', anchor: 'mailboxAccess', mentions: ['name the mailbox with account'] })
 
 // ---- B. the web client is never refused --------------------------------------------------
 // Each entry: the file that builds the URL, the expression (regex over the source) and the

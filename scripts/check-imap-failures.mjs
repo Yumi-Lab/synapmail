@@ -84,7 +84,8 @@ export const transaction = async () => []
 export const trigramAvailable = async () => false`,
   'lib/accountAccess': `const b = globalThis.__imapBench
 export const getAccessibleAccount = async () => { if (b.accessThrows) throw new Error('relation "email_accounts" does not exist'); return b.account }
-export const listAccessibleAccounts = async () => [b.account]`,
+export const listAccessibleAccounts = async () => [b.account]
+export const ACCESSIBLE_ACCOUNT_IDS = '(SELECT NULL)'`,
   'next/server': `export const NextResponse = { json: (body, init) => Response.json(body, init) }`,
 }
 const stubFor = (specifier, parentURL) => {

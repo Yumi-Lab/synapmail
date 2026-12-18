@@ -5,9 +5,78 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased] — fork Yumi-Lab (branche `fix/key-account-scope`) — une clé API ne voit que ses boîtes, même quand elle n'en nomme aucune — 2026-12-17
+
+### Résumé
+- Une clé API porte une liste de boîtes cochées, mais la barrière ne contrôlait que la boîte NOMMÉE dans la
+  requête. Mesuré sur le staging le 17/12/2026 : une clé limitée à 1 boîte recevait les résultats de 6 boîtes
+  par `GET /api/messages/search?scope=accounts`, la boîte par défaut de l'utilisateur (cochée ou non) sur
+  tout appel sans boîte, et agissait sur une boîte non cochée en la nommant dans le corps pendant que
+  l'URL en nommait une autre. Même code en production. Désormais la liste des boîtes qu'une requête de
+  clé peut toucher vient d'UN seul endroit, et une requête qui désigne mal sa boîte est refusée avant
+  la route. Les sessions humaines sont strictement inchangées.
+
+### Fixed
+- **Fuite entre boîtes par les routes qui agissent sur PLUSIEURS boîtes** (`lib/apiKeyAccounts.ts` →
+  `listReachableAccounts(caller)` / `reachableAccountIds`, la liste accessible de l'utilisateur filtrée par
+  les boîtes de la clé — la même règle que `GET /api/accounts`) : le balayage `scope=accounts` de la
+  recherche (réponse unique ET flux), `GET /api/subscriptions/unsubscribed`, `GET /api/rules`,
+  `GET /api/signatures`, `GET /api/webhooks` sans `account` ne rendent plus que ce qui appartient aux
+  boîtes que la clé atteint (une signature sans boîte reste visible : elle est à l'utilisateur).
+  L'ancienne copie `accessibleAccountIds` de `lib/subscriptions.ts` est supprimée.
+- **Repli « aucune boîte nommée → boîte par défaut »** (`fallbackAccount`, branché dans `GET /api/messages`,
+  `/messages/thread`, `/messages/search`, `/folders`) : pour une clé, la boîte par défaut n'est retenue que
+  si la clé l'atteint, sinon la première boîte possédée qu'elle atteint dans l'ordre de `GET /api/accounts`
+  ; une clé qui n'en atteint aucune reçoit `422 account_required` au lieu d'une boîte non cochée. Pour une
+  session, exactement l'ancien `ORDER BY is_default DESC, created_at ASC LIMIT 1`.
+- **Désaccord entre la boîte contrôlée et la boîte servie** (`accountIdFromRequest`) : la barrière lit TOUTES
+  les désignations (URL, segment de chemin, objet du chemin, corps `account` et `accountId`) et exige
+  qu'elles nomment la MÊME boîte. `?account=A` avec un corps `{ accountId: B }` passait comme A puis la route
+  agissait sur B (mesuré : `UID STORE` et dossier créé sur B) → `422 account_conflict`, dont `field` nomme la
+  désignation qui diverge. Le refus est prononcé dans la barrière (`lib/apiAuth.ts`, motif `input`), donc
+  avant toute route, sans toucher les ~15 routes à corps une à une. Libellé « Boîte mal désignée » dans le
+  journal de l'écran Clés API.
+
+### Changed
+- **Changement de contrat pour les clés API** : `?accountId=` en paramètre d'URL d'une route ouverte au
+  Bearer est refusé en `422 unknown_account_param` (seul `account` nomme une boîte dans une URL). La
+  barrière l'acceptait, puis aucune route ne le lisait et la boîte par défaut était servie en silence. Un
+  client qui l'utilisait doit écrire `?account=`. Les routes réservées à la session qui lisent `accountId`
+  en URL (`/api/drafts`, `/api/track/status`) ne passent pas par là et ne changent pas. Les routes de lecture
+  du courrier (`GET /api/messages`, `/api/messages/search`, `/api/messages/thread`, `/api/messages/[id]` et sa
+  pièce jointe, `GET /api/folders`) refusent tout paramètre d'URL qu'elles ne lisent pas (`422 unknown_param`,
+  lot « refus 422 ») : pour `?accountId=` elles rendent, en SESSION aussi, le refus de la barrière — même code
+  `unknown_account_param`, même message, même lien `#mailbox-access`, une seule fonction
+  (`unknownAccountParam`, `lib/apiKeyAccounts.ts`), jamais un second code pour la même faute.
+- **Les refus 422 de désignation** partagent l'enveloppe maison `{ error, code, field, docs }` (`docs` →
+  `docs/API.md#mailbox-access`, bâti sur l'origine configurée) ; une boîte NOMMÉE mais non cochée garde son
+  `403 not_granted`. `docs/API.md` dit la règle et liste les trois codes ; `docs/openapi.json` déclare la
+  réponse `422 MailboxDesignation` sur chaque opération et le schéma `MailboxDesignationError`.
+
+### Tests
+- `scripts/check-api-key-account-scope.mjs` (HTTP réel sur le serveur de dev, base locale, deux faux IMAP,
+  comptes et clés synthétiques) : 18 bras « fuite » rouges avant le correctif (le 19ᵉ, ajouté ensuite,
+  mesure le même refus de barrière), 25 bras verts après dont 6 de non-régression (session et clé
+  « toutes boîtes » inchangées, 403 sur une boîte nommée non cochée).
+- `scripts/check-api-docs.mjs` : les codes de refus lus dans le source de `lib/apiKeyAccounts.ts` doivent
+  chacun avoir une ligne de tableau sous l'ancre vers laquelle le refus pointe, l'ancre doit être un titre
+  du document, et le contrat doit nommer chaque code (`--break=accountcode`).
+
+---
+
 ## [Unreleased] — fork Yumi-Lab — 2026-12-17
 
-### Corrigé
+### Fixed
+- **Index de recherche : un caractère NUL (U+0000) dans un en-tête bloquait la boîte** (`lib/searchIndexer.ts`).
+  Mesuré en production sur 38 boîtes indexées : 2 restaient figées, `last_error` = « unsupported Unicode
+  escape sequence ». Un nom, une adresse, un objet ou un nom de pièce jointe portant U+0000 faisait refuser
+  par PostgreSQL (`jsonb` n'admet pas `\u0000`) le LOT ENTIER d'enveloppes, à chaque tour, et la boîte
+  n'avançait plus jamais. Le caractère est retiré de toute valeur texte à l'unique endroit où les lignes
+  d'index sont construites (`rowOf`) — jamais en aval, jamais en sautant le message : un NUL n'a aucun sens
+  dans un en-tête, la recherche n'y perd rien. Banc `scripts/check-search-indexer.mjs` bras M, sur faux
+  serveur IMAP dont une enveloppe porte U+0000 dans chaque champ texte : rouge avant (erreur Postgres,
+  boîte bloquée, message suivant non indexé), vert après (message indexé et trouvé par le reste de son
+  objet, le lot suivant avance, aucune erreur) ; le contrôle négatif rougit sans le retrait.
 - **Première page d'un dossier aussi rapide que la deuxième** (`GET /api/messages`). Mesuré en production
   les 16-17/12/2026 sur une boîte de ~160 000 messages : page 1 en 4,5 s, page 2 en 1,15 s, parce que la page 1
   attendait un `SEARCH ALL` (rapprochement du cache) et un `SEARCH UNSEEN` (compteur de non-lus) avant de

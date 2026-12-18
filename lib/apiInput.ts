@@ -16,6 +16,7 @@
 import { NextResponse } from 'next/server'
 import { API_DOC_PATH } from './apiDocs'
 import { appOrigin } from './appOrigin'
+import { ACCOUNT_PARAM_KEYS, MAILBOX_ACCESS_ANCHOR, URL_ACCOUNT_PARAM, refuseAccountInput, unknownAccountParam } from './apiKeyAccounts'
 import { SCOPE_PARAM, SEARCH_PARAM, STREAM_PARAM } from './search'
 
 /** Postgres refuses anything else against a uuid column — with a 500, unless caught here first. */
@@ -24,7 +25,7 @@ export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 /** An IMAP uid is a positive 32-bit integer; the mail server fails the command on anything else. */
 export const UID_RE = /^[1-9]\d{0,9}$/
 
-export const ACCOUNT_PARAM = 'account'
+export const ACCOUNT_PARAM = URL_ACCOUNT_PARAM
 export const FOLDER_PARAM = 'folder'
 
 export type RefusalCode = 'invalid_id' | 'invalid_uid' | 'invalid_param' | 'unknown_param' | 'imap_folder_not_found'
@@ -57,6 +58,7 @@ export const DOC_ANCHORS = {
   thread: '#get-apimessagesthreadsubjectfolderaccount--bearer-messagesread',
   folders: '#get-apifoldersaccountid--bearer-foldersread',
   errors: '#errors',
+  mailboxAccess: MAILBOX_ACCESS_ANCHOR,
 } as const
 
 export type DocAnchor = keyof typeof DOC_ANCHORS
@@ -72,8 +74,8 @@ export function refuse(req: Request, anchor: DocAnchor, code: RefusalCode, field
 }
 
 /**
- * The accepted name a stray one most likely meant: `accountId` → `account`,
- * `per_page` → `perPage`. Letters only, case aside; none when nothing matches.
+ * The accepted name a stray one most likely meant: `per_page` → `perPage`,
+ * `Folder` → `folder`. Letters only, case aside; none when nothing matches.
  */
 function meant(name: string, accepted: readonly string[]): string | undefined {
   const letters = (s: string) => s.toLowerCase().replace(/[^a-z]/g, '')
@@ -84,10 +86,13 @@ function meant(name: string, accepted: readonly string[]): string | undefined {
  * The first query parameter the route does not read, refused with the name it
  * most likely meant. Checked BEFORE the values: a caller who misspelled the
  * mailbox parameter is told so, not told that the default mailbox is absent.
+ * `?accountId=` is the gate's refusal (`unknown_account_param`), raised here for a
+ * session exactly as the gate raises it for a key — never a second code for it.
  */
 export function refuseUnknownParam(req: Request, anchor: DocAnchor, accepted: readonly string[]) {
   for (const name of Array.from(new URL(req.url).searchParams.keys())) {
     if (accepted.includes(name)) continue
+    if ((ACCOUNT_PARAM_KEYS as readonly string[]).includes(name)) return refuseAccountInput(req, unknownAccountParam(name))
     const hint = meant(name, accepted)
     return refuse(req, anchor, 'unknown_param', name,
       `unknown query parameter ${quote(name)}: ${hint ? `use ${quote(hint)}` : `accepted: ${accepted.join(', ')}`}`)

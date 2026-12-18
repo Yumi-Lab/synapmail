@@ -30,6 +30,7 @@
  *   node scripts/check-api-docs.mjs --break=servers  (the contract served with its disk servers)
  *   node scripts/check-api-docs.mjs --break=searchscope (a search scope the doc never names)
  *   node scripts/check-api-docs.mjs --break=stream    (the contract silent on the NDJSON stream)
+ *   node scripts/check-api-docs.mjs --break=accountcode (a mailbox refusal code the doc never lists)
  * The `--break` forms damage a COPY of one input and EXPECT the run to fail: a
  * battery that cannot fail proves nothing.
  */
@@ -221,6 +222,15 @@ function readDoc(text) {
   return entries
 }
 
+/**
+ * The refusal codes of a badly named mailbox and the anchor every such refusal links
+ * to (lane key-scope). Read from the SOURCE of `lib/apiKeyAccounts.ts`: the type is
+ * erased at run time, and importing the module would open the database pool.
+ */
+const ACCOUNT_SOURCE = readFileSync(join(ROOT, 'lib', 'apiKeyAccounts.ts'), 'utf8')
+const ACCOUNT_INPUT_CODES = [...(/export type AccountInputCode = ([^\n]+)/.exec(ACCOUNT_SOURCE)?.[1] ?? '').matchAll(/'([a-z_]+)'/g)].map(m => m[1])
+const ACCOUNT_DOC_ANCHOR = /const MAILBOX_ACCESS_ANCHOR = '#([a-z-]+)'/.exec(ACCOUNT_SOURCE)?.[1]
+
 const BREAK = (/--break=(\w+)/.exec(process.argv.join(' )')) || [])[1]
 
 let docText = readFileSync(DOC_PATH, 'utf8')
@@ -240,6 +250,9 @@ if (BREAK === 'missing') {
   // Efface d'une COPIE du document la ligne de tableau de la portée la plus large.
   const widest = SEARCH_SCOPES[SEARCH_SCOPES.length - 1]
   docText = docText.replace(new RegExp(`^\\|[^\\n]*\`${widest}\`[^\\n]*$`, 'm'), '')
+} else if (BREAK === 'accountcode') {
+  // Drop the table row of the first refusal code from a COPY of the document.
+  docText = docText.replace(new RegExp(`^\\|[^\\n]*\`${ACCOUNT_INPUT_CODES[0]}\`[^\\n]*$`, 'm'), '')
 } else if (BREAK === 'mode') {
   // Announce a session-only route as Bearer-eligible, in a COPY of the document.
   const victim = Object.entries(readDoc(docText)).find(([key]) => code[key]?.mode === 'session')[1].line
@@ -343,8 +356,8 @@ check(
 )
 // Chaque portée a une LIGNE DE TABLEAU qui dit ce qu'elle cherche : la nommer en
 // passant dans une phrase ne suffit pas.
-const scopeTableRow = scope =>
-  new RegExp(`^\\|[^|\\n]*\`${scope}\`[^|\\n]*\\|[^|\\n]*\\S[^|\\n]*\\|`, 'm').test(searchSection)
+const scopeTableRow = (scope, section = searchSection) =>
+  new RegExp(`^\\|[^|\\n]*\`${scope}\`[^|\\n]*\\|[^|\\n]*\\S[^|\\n]*\\|`, 'm').test(section)
 const scopeWithoutRow = SEARCH_SCOPES.filter(scope => !scopeTableRow(scope))
 check(
   scopeWithoutRow.length === 0,
@@ -359,6 +372,19 @@ check(
   'the search section names every reason a sweep may stop early',
   reasonsUndocumented.join(', '),
 )
+
+// ---- Every mailbox-designation refusal is listed where its `docs` link lands ----
+// The 422 of a badly named mailbox (lane key-scope) carries a stable `code` and a
+// `docs` link to ONE anchor: the agent receiving it must find that code there, or the
+// link does not do what the API error rule asks of it.
+check(ACCOUNT_INPUT_CODES.length > 0 && !!ACCOUNT_DOC_ANCHOR, 'lib/apiKeyAccounts.ts exposes its refusal codes and their doc anchor', `${ACCOUNT_INPUT_CODES.length} code(s), anchor ${ACCOUNT_DOC_ANCHOR}`)
+const slugOf = title => title.toLowerCase().replace(/[^a-z0-9 -]/g, '').trim().replace(/\s+/g, '-')
+const anchorHeading = [...docText.matchAll(/^#{2,4}\s+(.+)$/gm)].find(m => slugOf(m[1]) === ACCOUNT_DOC_ANCHOR)
+check(!!anchorHeading, `the anchor #${ACCOUNT_DOC_ANCHOR} every refusal links to is a heading of the document`)
+// The anchor's section, from its heading to the next heading of its rank or higher.
+const anchorSection = anchorHeading ? docText.slice(anchorHeading.index).split(/\n#{1,3} /)[0] : ''
+const codeWithoutRow = ACCOUNT_INPUT_CODES.filter(code => !scopeTableRow(code, anchorSection))
+check(codeWithoutRow.length === 0, 'every mailbox refusal code has a table row in that section, saying when and which field', codeWithoutRow.join(', '))
 
 // The mode reader must look inside the method, not across the file: a route file
 // holding one Bearer method and one session method must report both truthfully.
@@ -603,6 +629,8 @@ const refsOf = node =>
 
 const danglingRefs = [...new Set(refsOf(contract))].filter(ref => !resolve(ref)).sort()
 check(danglingRefs.length === 0, 'every $ref of the contract resolves', danglingRefs.join('\n      '))
+const codeNotInContract = ACCOUNT_INPUT_CODES.filter(code => !JSON.stringify(contract).includes(`"${code}"`))
+check(codeNotInContract.length === 0, 'the contract names every mailbox refusal code', codeNotInContract.join(', '))
 
 // The contract is SERVED, and reachable before a key exists.
 check(

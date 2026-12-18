@@ -17,8 +17,12 @@
  * Toute autre boîte est fermée.
  */
 
+import { NextResponse } from 'next/server'
 import { query } from './db'
-import { ACCESSIBLE_ACCOUNT_IDS } from './accountAccess'
+import { ACCESSIBLE_ACCOUNT_IDS, listAccessibleAccounts } from './accountAccess'
+import type { DbEmailAccount } from './accounts'
+import { appOrigin } from './appOrigin'
+import { API_DOC_PATH } from './apiDocs'
 import { ACCOUNT_OF_DOCUMENT, ACCOUNT_OF_FOLDER, ACCOUNT_OF_PATTERN, isUuid } from './ged/documents'
 
 /**
@@ -29,6 +33,41 @@ import { ACCOUNT_OF_DOCUMENT, ACCOUNT_OF_FOLDER, ACCOUNT_OF_PATTERN, isUuid } fr
  * barrière — d'où l'inventaire ici, en UN endroit, plutôt qu'au cas par cas.
  */
 export const ACCOUNT_PARAM_KEYS = ['account', 'accountId'] as const
+
+/**
+ * The ONLY one of those names a route reads in the URL. The gate used to accept both
+ * there, so `?accountId=A` passed the gate as A and then reached a route that read
+ * `?account=` only and fell back to the default mailbox (lane key-scope, lead 3): the
+ * request is refused instead, naming the right parameter.
+ */
+export const URL_ACCOUNT_PARAM = ACCOUNT_PARAM_KEYS[0]
+
+/** Where `docs/API.md` states the rule — the anchor every refusal below links to. */
+export const MAILBOX_ACCESS_ANCHOR = '#mailbox-access'
+
+/** The stable codes of a refused mailbox designation; `docs/API.md` lists each one. */
+export type AccountInputCode = 'unknown_account_param' | 'account_conflict' | 'account_required'
+export type AccountInputRefusal = { code: AccountInputCode; field: string; message: string }
+
+/**
+ * A refused designation says WHAT was wrong, WHERE, and where the right shape is
+ * written, so that an agent corrects itself and retries without a human — the same
+ * envelope as the neighbouring 422s (`PUT /api/accounts/[id]/search-index`).
+ */
+export function refuseAccountInput(req: Request, { code, field, message }: AccountInputRefusal): NextResponse {
+  return NextResponse.json({ error: message, code, field, docs: `${appOrigin(req)}${API_DOC_PATH}${MAILBOX_ACCESS_ANCHOR}` }, { status: 422 })
+}
+
+/**
+ * `?accountId=` in a URL. The gate raises it for a key (before the route) and the
+ * mail-reading routes raise it for a session (`lib/apiInput.ts`): ONE code, ONE
+ * message, ONE link, whoever answers.
+ */
+export const unknownAccountParam = (key: string): AccountInputRefusal =>
+  ({ code: 'unknown_account_param', field: key, message: `unknown URL parameter ${key}: name the mailbox with ${URL_ACCOUNT_PARAM}` })
+
+/** Who is asking: a user, speaking through a key (`apiKeyId`) or a session (`null`). */
+export type Caller = { id: string; apiKeyId: string | null }
 
 /**
  * Le cycle de vie d'une boîte porte son identifiant dans le CHEMIN
@@ -92,38 +131,56 @@ async function accountIdFromObject(path: string): Promise<string | null> {
 /**
  * La boîte que cette requête désigne, ou `null` si elle n'en désigne aucune.
  *
+ * Every place the request may name a mailbox is read — the URL, the path, the object,
+ * the body — and they must all name the SAME one. The gate used to take the first and
+ * stop: `?account=A` with a body `{ accountId: B }` passed as A, then the route read the
+ * body and acted on B, a mailbox the key was never granted (measured: `UID STORE` on B,
+ * a folder created on B — lane key-scope, lead 3). Refusing the disagreement here, once,
+ * is what makes the mailbox the gate checked and the mailbox the route reads the same,
+ * whichever name the route happens to read. The `field` names the designation that
+ * disagrees with the first one, so the caller knows which to drop.
+ *
  * Le corps est lu sur un CLONE : la route le relira intact derrière nous. Un corps
  * absent, vide ou non-JSON ne désigne pas de boîte — ce n'est pas une erreur, c'est
  * le cas d'une route qui n'en prend pas.
  */
-export async function accountIdFromRequest(req: Request): Promise<string | null> {
+export async function accountIdFromRequest(req: Request): Promise<{ accountId: string | null } | { refused: AccountInputRefusal }> {
   const url = new URL(req.url)
+  const named: [field: string, id: string][] = []
   for (const key of ACCOUNT_PARAM_KEYS) {
     const value = url.searchParams.get(key)
-    if (value) return value
+    if (!value) continue
+    if (key !== URL_ACCOUNT_PARAM) return { refused: unknownAccountParam(key) }
+    named.push([key, value])
   }
 
   const path = url.pathname.replace(/\/+$/, '')
   if (path.startsWith(ACCOUNT_PATH_PREFIX)) {
     const segment = path.slice(ACCOUNT_PATH_PREFIX.length)
-    if (segment && !segment.includes('/') && !ACCOUNT_PATH_EXCEPTIONS.includes(segment)) return segment
+    if (segment && !segment.includes('/') && !ACCOUNT_PATH_EXCEPTIONS.includes(segment)) named.push(['path', segment])
   }
 
   const byObject = await accountIdFromObject(path)
-  if (byObject) return byObject
+  if (byObject) named.push(['path', byObject])
 
-  if (req.method === 'GET' || req.method === 'HEAD') return null
-  if (!req.headers.get('content-type')?.includes('application/json')) return null
-  try {
-    const body = (await req.clone().json()) as Record<string, unknown> | null
-    for (const key of ACCOUNT_PARAM_KEYS) {
-      const value = body?.[key]
-      if (typeof value === 'string' && value) return value
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers.get('content-type')?.includes('application/json')) {
+    try {
+      const body = (await req.clone().json()) as Record<string, unknown> | null
+      for (const key of ACCOUNT_PARAM_KEYS) {
+        const value = body?.[key]
+        if (typeof value === 'string' && value) named.push([`body.${key}`, value])
+      }
+    } catch {
+      /* an unreadable body names no mailbox; the route itself will say it is invalid */
     }
-  } catch {
-    /* un corps illisible ne désigne aucune boîte ; la route dira elle-même qu'il est invalide */
   }
-  return null
+
+  const first = named[0]
+  const other = first && named.find(([, id]) => id !== first[1])
+  if (first && other) {
+    return { refused: { code: 'account_conflict', field: other[0], message: `${other[0]} names mailbox ${other[1]} while ${first[0]} names mailbox ${first[1]}: a request acts on one mailbox` } }
+  }
+  return { accountId: first?.[1] ?? null }
 }
 
 /**
@@ -162,6 +219,42 @@ export async function keyAccountIds(apiKeyId: string): Promise<Set<string>> {
     [apiKeyId]
   )
   return new Set(rows.map(r => r.id))
+}
+
+/**
+ * The mailboxes THIS CALLER may touch when the request names none — the ONE list every
+ * route that acts on several mailboxes reads: `listAccessibleAccounts` for a human
+ * session, narrowed to `keyAccountIds` for a key, in the same order (the rank is the
+ * colour). The sweep of `scope=accounts`, the histories and the lists read it; before,
+ * they read the user's whole list and a key limited to one mailbox received the others
+ * (measured on six mailboxes — lane key-scope, lead 1).
+ */
+export async function listReachableAccounts(caller: Caller): Promise<DbEmailAccount[]> {
+  const accessible = await listAccessibleAccounts(caller.id)
+  if (!caller.apiKeyId) return accessible
+  const granted = await keyAccountIds(caller.apiKeyId)
+  return accessible.filter(a => granted.has(a.id))
+}
+
+/** The same list, as the set of ids a route filters its rows with. */
+export async function reachableAccountIds(caller: Caller): Promise<Set<string>> {
+  return new Set((await listReachableAccounts(caller)).map(a => a.id))
+}
+
+/**
+ * The mailbox a request that names none falls back to: the caller's OWN default mailbox,
+ * then its oldest own one — the order `/api/accounts` shows — among those the caller may
+ * reach. A received mailbox is never an implicit default (a delegate names it), so a key
+ * granted only received mailboxes names one too. `account: null` when the user owns no
+ * mailbox at all; a KEY that reaches none of them is refused instead — the answer would
+ * otherwise come from a mailbox it was never granted (lane key-scope, lead 2).
+ */
+export async function fallbackAccount(req: Request, caller: Caller): Promise<{ account: DbEmailAccount | null } | { refused: NextResponse }> {
+  const own = (await listReachableAccounts(caller)).filter(a => a.user_id === caller.id)
+  if (!own.length && caller.apiKeyId) {
+    return { refused: refuseAccountInput(req, { code: 'account_required', field: URL_ACCOUNT_PARAM, message: `this key reaches none of your own mailboxes: name one with ?${URL_ACCOUNT_PARAM}=<id>` }) }
+  }
+  return { account: own[0] ?? null }
 }
 
 /**

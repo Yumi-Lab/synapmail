@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { authorize } from '@/lib/apiAuth'
 import { withApiLog } from '@/lib/apiLog'
 import { getAccessibleAccount } from '@/lib/accountAccess'
+import { reachableAccountIds } from '@/lib/apiKeyAccounts'
 import { checkWebhookUrl, createWebhook, listWebhooks, WEBHOOK_NAME_MAX } from '@/lib/webhooks'
 
 export const dynamic = 'force-dynamic'
@@ -12,7 +13,10 @@ async function getHandler(req: Request) {
 
   const accountId = new URL(req.url).searchParams.get('account')
   try {
-    return NextResponse.json({ data: await listWebhooks(gate.ctx.id, accountId) })
+    // A webhook names its mailbox: a key reads only those of the mailboxes it reaches.
+    const reachable = await reachableAccountIds(gate.ctx)
+    const webhooks = (await listWebhooks(gate.ctx.id, accountId)).filter(w => reachable.has(w.accountId))
+    return NextResponse.json({ data: webhooks })
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 })
   }
