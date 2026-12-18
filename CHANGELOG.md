@@ -7,6 +7,20 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased] — fork Yumi-Lab — 2026-12-18
 
+### Added
+- **Assistant « Ajouter un compte » : guidage Gmail en 3 étapes** (`app/(app)/settings/accounts/AccountWizard.tsx`,
+  `lib/accountTest.ts`, locales en / fr / zh). Constat : un utilisateur normal ne pouvait pas ajouter une boîte Gmail —
+  Google refuse le mot de passe du compte à tout logiciel tiers, et le mot de passe d'application exige la validation
+  en deux étapes plus une page cachée. Le bloc « Mot de passe d'application requis » du fournisseur Gmail devient une
+  liste numérotée : (1) activer la validation en deux étapes (lien `myaccount.google.com/signinoptions/twosv`),
+  (2) créer le mot de passe d'application (le lien déjà connu de l'assistant, écrit une seule fois), (3) coller ici
+  les 16 lettres. Les étapes sont une donnée de la définition du fournisseur (`steps`), pas un cas particulier dans
+  le rendu : Yahoo et iCloud gardent leur lien à eux. Google affiche ce mot de passe `xxxx xxxx xxxx xxxx` : pour les
+  fournisseurs à mot de passe d'application, le champ retire les espaces à la saisie (`normalizeAppPassword`), avant
+  le test comme avant l'enregistrement. Textes par i18n (`providerStep.gmail.*`) ; le banc `check-account-test.mjs`
+  vérifie désormais que chaque clé i18n nommée par l'assistant existe dans chaque locale, et que l'URL Google n'est
+  écrite qu'une fois.
+
 ### Fixed
 - **Test d'une boîte : « mot de passe d'application requis » au lieu de « connexion refusée »**
   (`lib/accountTest.ts`, `lib/accountProbe.ts`, `app/(app)/settings/accounts/AccountWizard.tsx`, locales).

@@ -355,6 +355,12 @@
         "yahoo": "Gérer les mots de passe →",
         "icloud": "Gérer sur Apple ID →"
       },
+      "providerStep": {
+        "gmail": {
+          "twoStep": "Activer la validation en deux étapes →",
+          "paste": "Collez ici les 16 lettres (les espaces sont retirés)"
+        }
+      },
       "secure": "Utiliser SSL/TLS",
       "test": "Tester la connexion",
       "testSuccess": "Connexion réussie",

@@ -355,6 +355,12 @@
         "yahoo": "管理密码 →",
         "icloud": "在 Apple ID 中管理 →"
       },
+      "providerStep": {
+        "gmail": {
+          "twoStep": "开启两步验证 →",
+          "paste": "将 16 个字母粘贴到此处（空格会自动去除）"
+        }
+      },
       "secure": "使用 SSL/TLS",
       "test": "测试连接",
       "testSuccess": "连接成功",

@@ -8,7 +8,7 @@ import { PasswordInput } from '@/components/ui/PasswordInput'
 import { Label } from '@/components/ui/label'
 import { ArrowLeft, Wifi, Info } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { TEST_FAILURE } from '@/lib/accountTest'
+import { TEST_FAILURE, normalizeAppPassword } from '@/lib/accountTest'
 
 // ── Vrais logos brand SVG ────────────────────────────────────────────────────
 
@@ -108,18 +108,25 @@ function CustomLogo() {
 
 type ProviderKey = 'gmail' | 'outlook' | 'yahoo' | 'icloud' | 'proton' | 'ovh' | 'custom'
 
+type ProviderLink = { href?: string; label: string }
+
 interface ProviderConfig {
   name: string
   subtitle: string
   domains: string[]
   imapHost: string; imapPort: number; imapSecure: boolean
   smtpHost: string; smtpPort: number; smtpSecure: boolean
-  /** `hint` and `hintLink.label` are i18n keys under `settings.accounts`. */
-  hint?: string; hintLink?: { href: string; label: string }
+  /** `hint`, `hintLink.label` and `steps[].label` are i18n keys under `settings.accounts`. */
+  hint?: string; hintLink?: ProviderLink
+  /** Numbered guidance shown instead of the bare `hintLink`; a step with an `href` renders as a link. */
+  steps?: ProviderLink[]
   requiresAppPassword?: boolean; needsManualServers?: boolean
   Logo: React.ComponentType
   hoverClass: string
 }
+
+/** Google's "create an application password" page — written once, used by the hint and by step 2. */
+const GMAIL_APP_PASSWORD_LINK: ProviderLink = { href: 'https://myaccount.google.com/apppasswords', label: 'providerHintLink.gmail' }
 
 const PROVIDERS: Record<ProviderKey, ProviderConfig> = {
   gmail: {
@@ -130,7 +137,12 @@ const PROVIDERS: Record<ProviderKey, ProviderConfig> = {
     smtpHost: 'smtp.gmail.com', smtpPort: 587, smtpSecure: false,
     requiresAppPassword: true,
     hint: 'providerHint.gmail',
-    hintLink: { href: 'https://myaccount.google.com/apppasswords', label: 'providerHintLink.gmail' },
+    hintLink: GMAIL_APP_PASSWORD_LINK,
+    steps: [
+      { href: 'https://myaccount.google.com/signinoptions/twosv', label: 'providerStep.gmail.twoStep' },
+      GMAIL_APP_PASSWORD_LINK,
+      { label: 'providerStep.gmail.paste' },
+    ],
     Logo: GmailLogo,
     hoverClass: 'hover:border-red-400/50 hover:shadow-red-500/10',
   },
@@ -288,10 +300,14 @@ export function AccountWizard({ onSave, onCancel, saving }: Props) {
     await onSave({ name: accountName || email.split('@')[0], email, imapHost, imapPort: parseInt(imapPort), imapSecure, smtpHost, smtpPort: parseInt(smtpPort), smtpSecure, username: email, password, isDefault: false })
   }
 
-  /** The provider's own "create an application password" page — the single source of that link. */
-  const HintLink = ({ className }: { className: string }) => selectedProvider?.hintLink ? (
-    <a href={selectedProvider.hintLink.href} target="_blank" rel="noopener noreferrer" className={className}>
-      {t(selectedProvider.hintLink.label)}
+  /** Application passwords are displayed with spaces by the provider; the field keeps only the letters. */
+  const onPasswordChange = (e: React.ChangeEvent<HTMLInputElement>) =>
+    setPassword(selectedProvider?.requiresAppPassword ? normalizeAppPassword(e.target.value) : e.target.value)
+
+  /** A provider page (by default its "create an application password" one) as an external link; null without an href. */
+  const hintLink = (className: string, link: ProviderLink | undefined = selectedProvider?.hintLink) => link?.href ? (
+    <a href={link.href} target="_blank" rel="noopener noreferrer" className={className}>
+      {t(link.label)}
     </a>
   ) : null
 
@@ -310,9 +326,7 @@ export function AccountWizard({ onSave, onCancel, saving }: Props) {
                 (`lib/accountTest.ts`) : elle se lit par la MEME cle que l'ecran d'edition,
                 sinon la creation afficherait le code nu « unreachable ». */}
             {!r.ok && <span className="text-xs opacity-70 truncate">{t(`testFailure.${r.error}`)}</span>}
-            {!r.ok && r.error === TEST_FAILURE.APP_PASSWORD && (
-              <HintLink className="text-xs font-semibold underline underline-offset-2 shrink-0" />
-            )}
+            {!r.ok && r.error === TEST_FAILURE.APP_PASSWORD && hintLink('text-xs font-semibold underline underline-offset-2 shrink-0')}
           </div>
         )
       })}
@@ -395,7 +409,15 @@ export function AccountWizard({ onSave, onCancel, saving }: Props) {
                 {t(selectedProvider.requiresAppPassword ? 'appPasswordRequired' : 'providerInfo')}
               </p>
               <p className="text-amber-700/80 dark:text-amber-300/80 mt-0.5">{t(selectedProvider.hint)}</p>
-              <HintLink className="mt-2 inline-block font-semibold text-amber-700 dark:text-amber-300 underline underline-offset-2" />
+              {selectedProvider.steps ? (
+                <ol className="mt-2 space-y-1 list-decimal list-inside text-amber-700/90 dark:text-amber-300/90">
+                  {selectedProvider.steps.map(step => (
+                    <li key={step.label}>
+                      {hintLink('font-semibold text-amber-700 dark:text-amber-300 underline underline-offset-2', step) ?? t(step.label)}
+                    </li>
+                  ))}
+                </ol>
+              ) : hintLink('mt-2 inline-block font-semibold text-amber-700 dark:text-amber-300 underline underline-offset-2')}
             </div>
           </div>
         )}
@@ -413,7 +435,7 @@ export function AccountWizard({ onSave, onCancel, saving }: Props) {
           </div>
           <div className="col-span-2 space-y-2">
             <Label>{t(selectedProvider.requiresAppPassword ? 'appPassword' : 'password')}</Label>
-            <PasswordInput value={password} onChange={e => setPassword(e.target.value)} className="h-11" />
+            <PasswordInput value={password} onChange={onPasswordChange} className="h-11" />
           </div>
         </div>
 
@@ -484,7 +506,7 @@ export function AccountWizard({ onSave, onCancel, saving }: Props) {
 
           <div className="space-y-2">
             <Label>Mot de passe</Label>
-            <PasswordInput value={password} onChange={e => setPassword(e.target.value)} className="h-11" />
+            <PasswordInput value={password} onChange={onPasswordChange} className="h-11" />
           </div>
         </div>
 

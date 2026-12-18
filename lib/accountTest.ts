@@ -101,6 +101,13 @@ export const hasSubmittedPassword = (password?: string | null): boolean =>
   typeof password === 'string' && password.trim().length > 0
 
 /**
+ * An application password as a provider DISPLAYS it is not what its server accepts:
+ * Google shows `xxxx xxxx xxxx xxxx`, pasted as is the 19 characters are refused as a
+ * wrong password. Only whitespace goes: other providers' separators (`-`) are part of it.
+ */
+export const normalizeAppPassword = (value: string): string => value.replace(/\s+/g, '')
+
+/**
  * A hostname and a username are compared ignoring case and edge
  * whitespace: `IMAP.Example.com ` and `imap.example.com` are the same server, and refusing the
  * test over a capital letter would make the rule look like a bug.

@@ -355,6 +355,12 @@
         "yahoo": "Manage passwords →",
         "icloud": "Manage on Apple ID →"
       },
+      "providerStep": {
+        "gmail": {
+          "twoStep": "Turn on 2-step verification →",
+          "paste": "Paste the 16 letters here (spaces are removed)"
+        }
+      },
       "secure": "Use SSL/TLS",
       "test": "Test connection",
       "testSuccess": "Connection successful",
