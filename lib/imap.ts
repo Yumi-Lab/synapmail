@@ -406,12 +406,14 @@ const syncingMailboxes = new Map<string, Promise<void>>()
 
 /**
  * Reconcile `messages_cache` for a folder and record its authoritative unread count in
- * `mailbox_stats`, on a connection of its own. Every live UID is collected so ghost rows
- * (message moved/deleted from another client, rule, or expunge) can be pruned — without
- * this the cache accumulates stale `is_read = false` rows that pollute the focus list and
- * unread counts. The count is a server-side SEARCH UNSEEN, not bounded by a page size the
- * way counting cached rows would be. Never rejects: a failed pass leaves the previous state.
- * A second call while a pass is in flight joins that pass instead of opening a connection.
+ * `mailbox_stats`, on a connection of its own. Only the CACHED uids can be ghosts (message
+ * moved/deleted from another client, rule, or expunge — stale `is_read = false` rows that
+ * pollute the focus list and unread counts), so the server is asked which of THEM are still
+ * live — not for every uid of the folder: a 167 000-message folder answered `SEARCH ALL` with
+ * ~1.2 MB that this process parsed and shipped to Postgres while the next request ran (page 1
+ * measured at 2× page 2 on staging, 2026-12-18). The count is `STATUS (UNSEEN)`: one number,
+ * not the uid list of every unseen message. Never rejects: a failed pass leaves the previous
+ * state. A second call while a pass is in flight joins that pass instead of opening a connection.
  */
 export function syncMailboxStats(account: AccountConfig, folder: string): Promise<void> {
   if (!account.id) return Promise.resolve()
@@ -424,38 +426,53 @@ export function syncMailboxStats(account: AccountConfig, folder: string): Promis
   return pass
 }
 
+/** `1,2,3,5,9,10` → `1:3,5,9:10` — the compact sequence set the IMAP grammar expects. */
+export function sequenceSet(uids: Array<string | number>): string {
+  const sorted = Array.from(new Set(uids.map(Number))).sort((a, b) => a - b)
+  const parts: string[] = []
+  for (let i = 0; i < sorted.length; i++) {
+    const start = sorted[i]
+    while (i + 1 < sorted.length && sorted[i + 1] === sorted[i] + 1) i++
+    parts.push(start === sorted[i] ? String(start) : `${start}:${sorted[i]}`)
+  }
+  return parts.join(',')
+}
+
 async function runMailboxSync(account: AccountConfig, folder: string): Promise<void> {
   try {
-    let liveUids: string[] | null = null
+    const cached = (await query<{ uid: string }>(
+      'SELECT uid FROM messages_cache WHERE account_id = $1 AND folder = $2',
+      [account.id, folder]
+    )).map(r => r.uid)
+    let dead: string[] | null = null
     let unseenCount: number | null = null
     const client = await createClient(account)
     try {
-      const mailbox = await client.mailboxOpen(folder)
-      const mailboxSize = mailbox.exists
-      const all = await client.search({ all: true }, { uid: true })
-      if (Array.isArray(all)) liveUids = all.map(String)
-      else if (mailboxSize === 0) liveUids = []   // genuinely empty mailbox
-      // a non-array result on a non-empty mailbox → leave null, skip pruning
-      if (mailboxSize === 0) {
-        unseenCount = 0
-      } else {
-        const unseen = await client.search({ seen: false }, { uid: true })
-        if (Array.isArray(unseen)) unseenCount = unseen.length
+      // Asked before SELECT: STATUS is meant for a mailbox that is not the selected one.
+      const status = await client.status(folder, { unseen: true })
+      if (typeof status.unseen === 'number') unseenCount = status.unseen
+      if (cached.length > 0) {
+        await client.mailboxOpen(folder)
+        // ponytail: the command grows with the cached set (a folder paged to its end caches it
+        // all); contiguous pages collapse to one `a:b`, a scattered cache would need chunking.
+        const live = await client.search({ uid: sequenceSet(cached) }, { uid: true })
+        if (Array.isArray(live)) {
+          const alive = new Set(live.map(String))
+          dead = cached.filter(uid => !alive.has(uid))
+        }
+        // a non-array result → leave null, skip pruning
       }
     } finally {
       await client.logout()
     }
 
-    if (liveUids !== null) {
-      if (liveUids.length > 0) {
-        await query(
-          `DELETE FROM messages_cache
-           WHERE account_id = $1 AND folder = $2 AND NOT (uid = ANY($3::varchar[]))`,
-          [account.id, folder, liveUids]
-        )
-      } else {
-        await query(`DELETE FROM messages_cache WHERE account_id = $1 AND folder = $2`, [account.id, folder])
-      }
+    // Only the rows that were checked are pruned: a row cached by a request that ran
+    // meanwhile was not in `cached`, and must not be taken for a ghost.
+    if (dead !== null && dead.length > 0) {
+      await query(
+        'DELETE FROM messages_cache WHERE account_id = $1 AND folder = $2 AND uid = ANY($3::varchar[])',
+        [account.id, folder, dead]
+      )
     }
     if (unseenCount !== null) {
       await query(

@@ -94,6 +94,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   réponse, sur sa propre connexion, un seul passage en vol par boîte et dossier. Le compteur et le
   rapprochement restent exacts. Banc : `scripts/check-list-first-page.mjs` (faux serveur IMAP, données
   synthétiques).
+  Second temps (staging 18/12/2026, 167 668 messages : page 1 encore à 2,2–2,8 × page 2, pour un critère de
+  1,3 ×) : même hors du chemin de la réponse, le `SEARCH ALL` rendait ~1,2 Mo d'UID que CE processus analysait
+  et poussait vers Postgres pendant que la requête suivante tournait. Le passage ne demande plus au serveur
+  que ce qui peut être fantôme — les UID déjà en cache (`UID SEARCH UID a:b,…`) — et le compteur par
+  `STATUS <dossier> (UNSEEN)` (un nombre, pas la liste des non-lus) ; il coûte la taille du cache, plus celle
+  du dossier. Mesuré sur un faux dossier de 160 000 messages : passage seul 560 ms → 48 ms ; page 1 /
+  page 2 = 2,11 → 0,97 (même sonde, même base). Seules les lignes lues au début du passage peuvent être
+  élaguées : une ligne mise en cache par une requête concurrente n'est jamais prise pour un fantôme.
 - **Une panne du serveur de courrier dit quoi et où** (`lib/imapFailure.ts`, routes de lecture du courrier
   `GET /api/messages`, `/api/messages/search`, `/api/messages/thread`, `GET|PATCH|DELETE /api/messages/[id]`, sa
   pièce jointe, `GET /api/folders`). Mesuré en production (6 h de journal des clés) : 471 « IMAP error: Command

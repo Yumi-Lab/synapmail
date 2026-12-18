@@ -14,7 +14,11 @@
  *      commands as the connection that served page 2 (only the FETCH range differs).
  *   B. STILL RIGHT — once the background pass has run (on ANOTHER connection, after the
  *      answer), `mailbox_stats` holds the exact unseen count and the ghost cache row (a UID
- *      the server no longer has) is pruned, while the page's rows are cached.
+ *      the server no longer has) is pruned, while the page's rows are cached. That pass never
+ *      enumerates the folder: the count is a `STATUS (UNSEEN)` and the only `SEARCH` names
+ *      the CACHED uids (`UID SEARCH UID a:b,…`), never `ALL` / `UNSEEN` — on staging
+ *      (167 000 messages, 18/12/2026) the `SEARCH ALL` answer was ~1.2 MB that this process
+ *      parsed while the next request ran, and page 1 still measured 2× page 2.
  *   C. ONE IN FLIGHT — two page-1 calls back to back open ONE reconcile connection, not two.
  *
  *   node --experimental-strip-types scripts/check-list-first-page.mjs
@@ -49,7 +53,7 @@ const check = (label, ok, detail = '') => {
 
 // After `alias-resolver`, never before: a STATIC import resolves before the hook is set.
 const { encrypt } = await import('../lib/encrypt.ts')
-const { listMessages } = await import('../lib/imap.ts')
+const { listMessages, sequenceSet } = await import('../lib/imap.ts')
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL })
 const sql = async (text, values = []) => (await pool.query(text, values)).rows
@@ -108,6 +112,9 @@ try {
     [account.id, FOLDER, GHOST_UID]
   )
 
+  console.log('0. the cached uids collapse to the sequence set the SEARCH will carry')
+  check('sequenceSet: 3,1,2,5,10,9,9 → 1:3,5,9:10', sequenceSet(['3', '1', '2', '5', '10', '9', '9']) === '1:3,5,9:10',
+    sequenceSet(['3', '1', '2', '5', '10', '9', '9']))
   console.log('A. request path')
   const before1 = imap.connections.length
   const page1 = await listMessages(account, FOLDER, 1, PER_PAGE, 'all', userId)
@@ -147,8 +154,12 @@ try {
   check('the SEARCHes ran on a connection other than the request ones',
     syncConnections.length > 0 && !syncConnections.includes(connection1) && !syncConnections.includes(connection2))
   const syncCommands = syncConnections.flatMap(c => searches(commandsOf(c)))
-  check('that connection asked UID SEARCH ALL and UID SEARCH UNSEEN',
-    syncCommands.some(l => /^UID SEARCH ALL$/.test(l)) && syncCommands.some(l => /^UID SEARCH UNSEEN$/.test(l)),
+  const syncAll = syncConnections.flatMap(commandsOf)
+  check('that connection asked STATUS (UNSEEN) for the count, not SEARCH UNSEEN',
+    syncAll.some(l => /^STATUS .*\bUNSEEN\b/.test(l)) && !syncCommands.some(l => /\bUNSEEN\b/.test(l)),
+    syncAll.join(' | '))
+  check('its only SEARCH names the cached uids, never the whole folder (ALL)',
+    syncCommands.length === 1 && /^UID SEARCH UID [0-9:,]+$/.test(syncCommands[0]) && syncCommands[0].includes(GHOST_UID),
     syncCommands.join(' | '))
   check('page 1 triggered exactly one reconcile connection', syncConnections.length === 1, `got ${syncConnections.length}`)
 

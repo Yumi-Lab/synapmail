@@ -168,6 +168,7 @@ export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-s
   }
   const seqOf = (f, m) => [...f.messages].sort((a, b) => a.uid - b.uid).indexOf(m) + 1
 
+  const uidSets = new WeakMap()
   /** Evaluates a SEARCH key list (tokens) against a message. */
   const matches = (f, tokens, m) => {
     let i = 0
@@ -183,7 +184,14 @@ export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-s
         case 'UNFLAGGED': return !m.flags.has('\\Flagged')
         case 'DELETED': return m.flags.has('\\Deleted')
         case 'UNDELETED': return !m.flags.has('\\Deleted')
-        case 'UID': return resolveSet(f, str(tokens[i++])).includes(m)
+        case 'UID': {
+          // Resolved once per SEARCH, not once per message: a 20 000-message folder took 93 s otherwise.
+          const set = str(tokens[i++])
+          let bySet = uidSets.get(tokens)
+          if (!bySet) uidSets.set(tokens, (bySet = new Map()))
+          if (!bySet.has(set)) bySet.set(set, new Set(resolveSet(f, set)))
+          return bySet.get(set).has(m)
+        }
         case 'CHARSET': i += 1; return next()
         case 'OR': { const a = next(); const b = next(); return a || b }
         case 'NOT': return !next()

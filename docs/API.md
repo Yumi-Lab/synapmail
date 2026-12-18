@@ -348,7 +348,7 @@ Lists the IMAP folder tree for one account (defaults to the caller's default acc
 interface FolderInfo {
   name: string; path: string
   special: 'inbox' | 'sent' | 'drafts' | 'spam' | 'trash' | null
-  unreadCount: number  // authoritative SEARCH UNSEEN via mailbox_stats, falls back to cached-row count
+  unreadCount: number  // authoritative STATUS (UNSEEN) via mailbox_stats, falls back to cached-row count
 }
 ```
 Returns `{ data: [] }` (not an error) if the account has no folders synced yet or doesn't exist.
