@@ -58,11 +58,14 @@ const envelope = m => [
   nstring(m.inReplyTo), nstring(m.messageId),
 ].join(' ')
 
-/** The raw header lines of the fields asked, as a server hands them over (RFC 2047 names). */
+/** The raw header lines of the fields asked, as a server hands them over: From/To/Cc with RFC 2047
+ *  names (a message's `rawHeaders` override wins), the other fields from the message itself. */
 const addressHeader = list => list.map(a => (a.name ? `${headerWord(a.name)} <${a.address}>` : a.address)).join(', ')
 const RAW_HEADER = { FROM: m => addressHeader([m.from]), TO: m => addressHeader(m.to), CC: m => addressHeader(m.cc) }
+const OTHER_HEADER = { SUBJECT: m => m.subject ?? '', DATE: m => m.date.toUTCString(), 'MESSAGE-ID': m => m.messageId ?? '' }
 const rawHeaders = (m, fields) => fields.map(f => {
-  const value = m.rawHeaders[f.toUpperCase()] ?? RAW_HEADER[f.toUpperCase()]?.(m)
+  const k = f.toUpperCase()
+  const value = m.rawHeaders[k] ?? RAW_HEADER[k]?.(m) ?? OTHER_HEADER[k]?.(m) ?? m.headers[f.toLowerCase()]
   return value ? `${f}: ${value}\r\n` : ''
 }).join('') + '\r\n'
 
@@ -214,12 +217,8 @@ export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-s
 
   /** The header lines of a message, all of them or only the fields a `HEADER.FIELDS (…)` section names. */
   const headerBlock = (m, section) => {
-    const wanted = section.match(/\((.*)\)/)?.[1].toLowerCase().split(/\s+/) ?? null
-    const all = {
-      from: addressText([m.from]), to: addressText(m.to), subject: m.subject ?? '',
-      date: m.date.toUTCString(), 'message-id': m.messageId ?? '', ...m.headers,
-    }
-    return Object.entries(all).filter(([k]) => !wanted || wanted.includes(k)).map(([k, v]) => `${k}: ${v}\r\n`).join('') + '\r\n'
+    const named = section.match(/\((.*)\)/)?.[1].split(/\s+/).filter(Boolean)
+    return rawHeaders(m, named ?? [...Object.keys(RAW_HEADER), ...Object.keys(OTHER_HEADER), ...Object.keys(m.headers)])
   }
   const fetchItems = (f, m, items) => {
     const parts = [`UID ${m.uid}`]
@@ -228,12 +227,6 @@ export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-s
       if (Array.isArray(it)) continue
       const name = str(it).toUpperCase()
       if (name === 'UID') continue
-      else if (name === 'BODY.PEEK[HEADER.FIELDS' || name === 'BODY[HEADER.FIELDS') {
-        const fields = items[i + 1].map(str) // the field list, then the closing `]`
-        i += 2
-        const text = rawHeaders(m, fields)
-        parts.push(`BODY[HEADER.FIELDS (${fields.join(' ')})] {${Buffer.byteLength(text)}}\r\n${text}`)
-      }
       else if (name === 'FLAGS') parts.push(`FLAGS (${[...m.flags].join(' ')})`)
       else if (name === 'INTERNALDATE') parts.push(`INTERNALDATE ${quote(internalDate(m.date))}`)
       else if (name === 'RFC822.SIZE') parts.push(`RFC822.SIZE ${m.size}`)
