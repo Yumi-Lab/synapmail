@@ -10,9 +10,10 @@
  *   CAPABILITY, LOGIN, NAMESPACE-less `LIST "" ""`, LIST, LSUB, STATUS, SELECT/EXAMINE,
  *   UID SEARCH (ALL, SEEN/UNSEEN, FLAGGED/UNFLAGGED, UID set, FROM/TO/CC/SUBJECT/TEXT/BODY,
  *   OR, NOT, parentheses, CHARSET), UID SORT (REVERSE DATE / DATE, then the same keys — only
- *   when started with `sort: true`, which also announces `SORT` in CAPABILITY), UID FETCH (UID, FLAGS, INTERNALDATE, RFC822.SIZE,
- *   ENVELOPE, BODYSTRUCTURE — and BODY[...] / RFC822, which answer the synthetic body so
- *   that a bench can PROVE the indexer never asks for them), UID STORE, EXPUNGE / UID
+ *   when started with `sort: true`, which also announces `SORT` in CAPABILITY), UID FETCH (UID, FLAGS,
+ *   INTERNALDATE, RFC822.SIZE, ENVELOPE, BODYSTRUCTURE, BODY.PEEK[HEADER.FIELDS (...)] — the raw header
+ *   lines — and BODY[...] / RFC822, which answer the synthetic body so that a bench can PROVE the
+ *   indexer never asks for them), UID STORE, EXPUNGE / UID
  *   EXPUNGE, UID COPY / UID MOVE, CREATE / RENAME / DELETE, NOOP, CLOSE, LOGOUT. Literal arguments (`{n}`) are
  *   accepted: imapflow sends non-ASCII search terms that way.
  *
@@ -21,7 +22,10 @@
  * per connection, so a bench can tell which connection asked, and count them.
  *
  * The IMAP quirk the indexer must survive is reproduced on purpose: `UID n:*` with `n`
- * above the highest UID still returns the LAST message (RFC 3501 §6.4.8).
+ * above the highest UID still returns the LAST message (RFC 3501 §6.4.8). So is the
+ * server-side envelope failure seen in production: a message with `envelopeEmpty:
+ * ['to']` answers NIL for `to` in its ENVELOPE while `SEARCH TO` and the raw `To` header
+ * (`rawHeaders: { To: '...' }` to override its text) still carry the address.
  *
  *   const imap = await startFakeImap({ user, pass, folders: { INBOX: { messages: [...] } } })
  *   imap.folders.INBOX.messages.push(imap.message({ uid: 9, subject: 'new' }))
@@ -45,13 +49,26 @@ const internalDate = d => {
   return `${p(d.getUTCDate())}-${MONTHS[d.getUTCMonth()]}-${d.getUTCFullYear()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())} +0000`
 }
 
+/** The server's parse of an address header — NIL when the bench says it failed. */
+const envelopeList = (m, field, list) => (m.envelopeEmpty.includes(field) ? 'NIL' : addressList(list))
 const envelope = m => [
   quote(m.date.toUTCString()),
   nstring(headerWord(m.subject ?? '')),
-  addressList([m.from]), addressList([m.from]), addressList([m.from]),
-  addressList(m.to), addressList(m.cc), 'NIL',
+  envelopeList(m, 'from', [m.from]), envelopeList(m, 'from', [m.from]), envelopeList(m, 'from', [m.from]),
+  envelopeList(m, 'to', m.to), envelopeList(m, 'cc', m.cc), 'NIL',
   nstring(m.inReplyTo), nstring(m.messageId),
 ].join(' ')
+
+/** The raw header lines of the fields asked, as a server hands them over: From/To/Cc with RFC 2047
+ *  names (a message's `rawHeaders` override wins), the other fields from the message itself. */
+const addressHeader = list => list.map(a => (a.name ? `${headerWord(a.name)} <${a.address}>` : a.address)).join(', ')
+const RAW_HEADER = { FROM: m => addressHeader([m.from]), TO: m => addressHeader(m.to), CC: m => addressHeader(m.cc) }
+const OTHER_HEADER = { SUBJECT: m => m.subject ?? '', DATE: m => m.date.toUTCString(), 'MESSAGE-ID': m => m.messageId ?? '' }
+const rawHeaders = (m, fields) => fields.map(f => {
+  const k = f.toUpperCase()
+  const value = m.rawHeaders[k] ?? RAW_HEADER[k]?.(m) ?? OTHER_HEADER[k]?.(m) ?? m.headers[f.toLowerCase()]
+  return value ? `${f}: ${value}\r\n` : ''
+}).join('') + '\r\n'
 
 const textPart = m => `("text" "plain" ("charset" "utf-8") NIL NIL "7bit" ${Buffer.byteLength(m.body)} ${m.body.split('\n').length} NIL NIL NIL NIL)`
 const attachmentPart = name =>
@@ -142,6 +159,8 @@ export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-s
     /** Extra header lines, lower-case names (`{ 'list-unsubscribe': '<mailto:…>' }`). */
     headers: m.headers ?? {},
     size: m.size ?? 2048 + m.uid,
+    envelopeEmpty: m.envelopeEmpty ?? [],
+    rawHeaders: Object.fromEntries(Object.entries(m.rawHeaders ?? {}).map(([k, v]) => [k.toUpperCase(), v])),
   })
   /** Appends a message to a folder with the folder's next UID. */
   const append = (path, m) => {
@@ -207,16 +226,14 @@ export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-s
 
   /** The header lines of a message, all of them or only the fields a `HEADER.FIELDS (…)` section names. */
   const headerBlock = (m, section) => {
-    const wanted = section.match(/\((.*)\)/)?.[1].toLowerCase().split(/\s+/) ?? null
-    const all = {
-      from: addressText([m.from]), to: addressText(m.to), subject: m.subject ?? '',
-      date: m.date.toUTCString(), 'message-id': m.messageId ?? '', ...m.headers,
-    }
-    return Object.entries(all).filter(([k]) => !wanted || wanted.includes(k)).map(([k, v]) => `${k}: ${v}\r\n`).join('') + '\r\n'
+    const named = section.match(/\((.*)\)/)?.[1].split(/\s+/).filter(Boolean)
+    return rawHeaders(m, named ?? [...Object.keys(RAW_HEADER), ...Object.keys(OTHER_HEADER), ...Object.keys(m.headers)])
   }
   const fetchItems = (f, m, items) => {
     const parts = [`UID ${m.uid}`]
-    for (const it of items.flat()) {
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i]
+      if (Array.isArray(it)) continue
       const name = str(it).toUpperCase()
       if (name === 'UID') continue
       else if (name === 'FLAGS') parts.push(`FLAGS (${[...m.flags].join(' ')})`)

@@ -5,6 +5,42 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased] — fork Yumi-Lab — 2026-12-18
+
+### Fixed
+- **Index de recherche : en-tête d'adresse mal formé lu partiellement** (`lib/searchIndexer.ts`, `lib/db.ts`,
+  `lib/searchIndexFields.ts`, `lib/searchIndex.ts`). Mesuré sur le staging après le correctif ci-dessous :
+  pour « gmail », IONOS 2 316 / index 2 283, 33 manqués, tous des formulaires web dont l'en-tête `From` a la
+  forme `Nom <a@gmail.com<0612345678<<>` : l'ENVELOPE du serveur est vide, et `mailparser` n'en tire qu'un
+  résultat PARTIEL (le nom, puis `0612345678<<` comme adresse — `a@gmail.com` disparaît), de sorte que la
+  règle « sinon le texte décodé » ne jouait pas et que le terme était perdu. Désormais, pour tout champ
+  `From` / `To` / `Cc` dont l'ENVELOPE est vide, le texte décodé de l'en-tête brut entier (déplié, mots
+  RFC 2047 décodés par `decodeEncodedWords`, déjà dans `lib/subscriptions.ts`) est stocké EN PLUS dans la
+  colonne `search_index.raw_addresses` (index trigrammes, cherchée avec les autres, jamais affichée) ; les
+  colonnes analysées restent celles de l'affichage. Les lignes déjà indexées sont rattrapées par
+  génération (`search_index_folders.address_catch_up_generation` remplace `addresses_backfilled_at`,
+  `ADDRESS_CATCH_UP_GENERATION = 2`) : seules les lignes dont une colonne d'adresse ne contient aucun `@`
+  sont redemandées par liste d'UID, sans réindexer la boîte. Banc `scripts/check-search-indexer.mjs`
+  bras N (N9-N11, les trois formes du staging anonymisées : rouge avant, vert après ; N6 : rattrapage de
+  génération limité aux lignes courtes), contrôle négatif rougit sur les trois. `docs/SEARCH.md` à jour.
+- **Index de recherche : destinataire vide quand l'ENVELOPE du serveur échoue** (`lib/searchIndexer.ts`,
+  `lib/db.ts`). Mesuré sur le staging (boîte de 102 746 messages) : l'index ratait 914 messages qu'IONOS
+  trouvait pour un terme du destinataire ; en production, 845 lignes à `to_text` vide sur 713 153. Cause :
+  un en-tête `To` de la forme « adresse puis `<adresse>` sur une ligne repliée » fait rendre au serveur une
+  ENVELOPE dont la liste `to` est VIDE, et l'index ne lisait que l'ENVELOPE — il trouvait donc MOINS que le
+  serveur, alors qu'il doit en être un sur-ensemble. L'indexeur demande désormais aussi les en-têtes bruts
+  `From`, `To`, `Cc` (`BODY.PEEK[HEADER.FIELDS (From To Cc)]`, ces trois champs seulement, jamais le
+  corps) et, par champ, prend l'ENVELOPE quand elle porte une adresse, sinon l'en-tête brut analysé par
+  `mailparser` (dépendance déjà présente, mots RFC 2047 décodés) ; un en-tête sans adresse analysable est
+  indexé comme son texte décodé. Les lignes déjà indexées à destinataire ou expéditeur vide sont
+  rattrapées une fois par dossier, par liste d'UID (nouvelle colonne `search_index_folders.
+  addresses_backfilled_at`), sans réindexer la boîte. Banc `scripts/check-search-indexer.mjs` bras N, sur
+  faux serveur IMAP dont l'ENVELOPE rend `to` (puis `cc`, puis `from`) vide alors que l'en-tête brut porte
+  l'adresse : rouge avant (message introuvable par son destinataire), vert après (trouvé par to, cc et
+  from, texte non analysable trouvé, ENVELOPE prioritaire, rattrapage limité aux lignes vides et joué une
+  seule fois) ; le banc « jamais le corps » reste vert et le contrôle négatif rougit sans les en-têtes.
+  `docs/SEARCH.md` à jour.
+
 ## [Unreleased] — fork Yumi-Lab (branche `fix/key-account-scope`) — une clé API ne voit que ses boîtes, même quand elle n'en nomme aucune — 2026-12-17
 
 ### Résumé

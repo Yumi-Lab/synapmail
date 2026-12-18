@@ -40,7 +40,7 @@ import pg from 'pg'
 
 // After `alias-resolver`, never before: a STATIC import resolves before the hook is set.
 const { ALL_SCOPES } = await import('../lib/apiScopes.ts')
-const { TRIGRAM_EXTENSION } = await import('../lib/searchIndexFields.ts')
+const { TRIGRAM_EXTENSION, SEARCH_INDEX_TRIGRAM_SQL } = await import('../lib/searchIndexFields.ts')
 const { API_DOC_PATH } = await import('../lib/apiDocs.ts')
 
 for (const file of ['../.env', '../.env.local']) {
@@ -294,7 +294,8 @@ try {
       const { initDb } = await import('../lib/db.ts')
       await initDb()
       const { rows: idx } = await pool.query(`SELECT indexname FROM pg_indexes WHERE tablename = 'search_index' AND indexname LIKE '%trgm%'`)
-      check('H4 the bench restored the extension and the 5 trigram indexes', idx.length === 5, `indexes: ${idx.map(r => r.indexname).join(', ')}`)
+      const expected = Object.keys(SEARCH_INDEX_TRIGRAM_SQL).length
+      check(`H4 the bench restored the extension and the ${expected} trigram indexes`, idx.length === expected, `indexes: ${idx.map(r => r.indexname).join(', ')}`)
     }
   }
 } finally {

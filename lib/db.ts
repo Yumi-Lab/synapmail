@@ -5,7 +5,7 @@ import { ACTIVE_SHARE_SQL } from '@/lib/accountAccess'
 import { FILING_SOURCES, OCR_STATUSES, OCR_STATUS_PENDING, PATTERN_KINDS } from '@/lib/ged/model'
 import { BULK_STATES, ENGINES, HUMAN_SOURCE, PAUSE_REASONS, TAG_SOURCES } from '@/lib/tagging/engine'
 import { DELIVERY_STATUSES, ERROR_MAX, WEBHOOK_NAME_MAX } from '@/lib/webhooks'
-import { SEARCH_INDEX_ATTACHMENTS_SQL, SEARCH_INDEX_FIELD_SQL, TRIGRAM_EXTENSION } from '@/lib/searchIndexFields'
+import { SEARCH_INDEX_RAW_ADDRESSES_SQL, SEARCH_INDEX_TRIGRAM_SQL, TRIGRAM_EXTENSION } from '@/lib/searchIndexFields'
 import { DEFAULT_QUESTIONS, GED_GROUP, RETIRED_DEFAULT_IDS, defaultQuestionColumns } from '@/lib/tagging/questions'
 
 const pool = new Pool({
@@ -1149,8 +1149,11 @@ export async function initDb(): Promise<void> {
   // reports (`STATUS MESSAGES`) so the screen can show "12 400 / 146 000". A changed
   // `uid_validity` means the UIDs no longer name the same messages: the folder restarts.
   // `reconciled_at` is the last time the folder's whole UID list was compared with the
-  // rows (`lib/searchIndexer.ts`); `last_error` on the mailbox row is what the screen
-  // shows when the server could not be reached.
+  // rows (`lib/searchIndexer.ts`); `address_catch_up_generation` is the last
+  // `ADDRESS_CATCH_UP_GENERATION` whose rows (a sender or recipient the server's envelope
+  // had left short) were fetched again from the raw headers — once per folder and per
+  // generation; `last_error` on the mailbox row is what the screen shows when the server
+  // could not be reached.
   await query(`
     CREATE TABLE IF NOT EXISTS search_index_folders (
       account_id UUID NOT NULL REFERENCES email_accounts(id) ON DELETE CASCADE,
@@ -1161,11 +1164,16 @@ export async function initDb(): Promise<void> {
       complete BOOLEAN NOT NULL DEFAULT false,
       synced_at TIMESTAMPTZ,
       reconciled_at TIMESTAMPTZ,
+      address_catch_up_generation INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (account_id, folder)
     )
   `)
+  await query(`ALTER TABLE search_index_folders ADD COLUMN IF NOT EXISTS address_catch_up_generation INTEGER NOT NULL DEFAULT 0`)
+  await query(`ALTER TABLE search_index_folders DROP COLUMN IF EXISTS addresses_backfilled_at`)
   // One row per message: envelope, flags, size and attachment NAMES (from the body
-  // structure, never a downloaded part). No column holds any body text.
+  // structure, never a downloaded part). No column holds any body text. `raw_addresses`
+  // is the decoded text of the From/To/Cc headers the server's envelope left empty —
+  // searched (the parse of such a header can be partial), never shown.
   await query(`
     CREATE TABLE IF NOT EXISTS search_index (
       account_id UUID NOT NULL REFERENCES email_accounts(id) ON DELETE CASCADE,
@@ -1178,6 +1186,7 @@ export async function initDb(): Promise<void> {
       from_address TEXT NOT NULL DEFAULT '',
       to_text TEXT NOT NULL DEFAULT '',
       cc_text TEXT NOT NULL DEFAULT '',
+      raw_addresses TEXT NOT NULL DEFAULT '',
       subject TEXT NOT NULL DEFAULT '',
       is_read BOOLEAN NOT NULL DEFAULT false,
       is_starred BOOLEAN NOT NULL DEFAULT false,
@@ -1189,6 +1198,7 @@ export async function initDb(): Promise<void> {
       PRIMARY KEY (account_id, folder, uid)
     )
   `)
+  await query(`ALTER TABLE search_index ADD COLUMN IF NOT EXISTS ${SEARCH_INDEX_RAW_ADDRESSES_SQL} TEXT NOT NULL DEFAULT ''`)
   await query(`CREATE INDEX IF NOT EXISTS search_index_date_idx ON search_index(account_id, date DESC)`)
   // The extension is TRUSTED in Postgres 13+, so the database owner may create it; a
   // refusal (privileges) is logged and leaves the index unavailable — `lib/searchIndex.ts`
@@ -1200,8 +1210,7 @@ export async function initDb(): Promise<void> {
     console.warn(`[db] search index unavailable: CREATE EXTENSION ${TRIGRAM_EXTENSION} refused: ${String(err)}`)
   }
   if (await trigramAvailable()) {
-    const searched = { ...SEARCH_INDEX_FIELD_SQL, attachments: SEARCH_INDEX_ATTACHMENTS_SQL }
-    for (const [field, expression] of Object.entries(searched)) {
+    for (const [field, expression] of Object.entries(SEARCH_INDEX_TRIGRAM_SQL)) {
       await query(`CREATE INDEX IF NOT EXISTS search_index_${field}_trgm_idx ON search_index USING GIN (${expression} gin_trgm_ops)`)
     }
   }

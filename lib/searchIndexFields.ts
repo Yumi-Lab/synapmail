@@ -21,6 +21,24 @@ export const SEARCH_INDEX_FIELD_SQL: Record<SearchField, string> = {
   subject: 'subject',
 }
 export const SEARCH_INDEX_ATTACHMENTS_SQL = 'attachment_names'
+/**
+ * The decoded text of the From/To/Cc headers the server's envelope left empty — the
+ * parsed columns above serve the display, this one makes sure every word of such a
+ * header is still searchable (`lib/searchIndexer.ts`). Part of the contract fields it
+ * comes from, not a field of its own.
+ */
+export const SEARCH_INDEX_RAW_ADDRESSES_SQL = 'raw_addresses'
+
+/**
+ * Every expression a search matches, by index name: the contract fields, the attachment
+ * names and the raw header text. The schema builds one trigram index per entry
+ * (`search_index_<name>_trgm_idx`) and a query ORs the values, so the two never drift.
+ */
+export const SEARCH_INDEX_TRIGRAM_SQL: Record<string, string> = {
+  ...SEARCH_INDEX_FIELD_SQL,
+  attachments: SEARCH_INDEX_ATTACHMENTS_SQL,
+  raw_addresses: SEARCH_INDEX_RAW_ADDRESSES_SQL,
+}
 
 /** The field the index searches on top of the contract: attachment names, read from the structure. */
 export const SEARCH_INDEX_ATTACHMENTS_FIELD = 'attachments'

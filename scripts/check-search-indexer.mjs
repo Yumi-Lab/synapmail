@@ -14,8 +14,9 @@
  *      a sample row carries the decoded accented subject, sender, recipients, flags, size,
  *      Message-ID, In-Reply-To, attachment NAMES; the screen status counts it all.
  *   B. NEVER THE BODY — no FETCH of the indexer asks `BODY[`, `BODY.PEEK[` or `RFC822`
- *      (other than `RFC822.SIZE`); no column of `search_index` holds the synthetic body
- *      marker; the fetch item list is exactly the envelope set.
+ *      (other than `RFC822.SIZE` and the one `BODY.PEEK[HEADER.FIELDS (From To Cc)]`
+ *      section); no column of `search_index` holds the synthetic body marker; the fetch
+ *      item list is exactly the envelope set plus that section.
  *   C. RESUME — a cursor rewound to the middle makes the next round fetch only ABOVE it.
  *   D. INCREMENTAL — new messages arrive with one `UID last+1:*` and no `SEARCH ALL`.
  *   E. THE `n:*` QUIRK — a UID consumed then gone (uidNext advanced, nothing new): the
@@ -30,6 +31,18 @@
  *      fail the mutation (logged, left to the reconcile).
  *   J. UNREACHABLE — a mailbox whose login is refused is recorded (`last_error`, status
  *      `error`) and does not stop the next mailbox of the same round; fixed, it clears.
+ *   N. ENVELOPE WITHOUT THE ADDRESS — the server's ENVELOPE answers NIL for a `To`, `Cc`
+ *      or `From` it could not parse (seen in production with `To: a@b.c⏎ <a@b.c>`) while
+ *      the raw header carries the address: the row takes it from the raw header, decoded,
+ *      and the message is found by its recipient / copy / sender; a raw header with no
+ *      address at all is kept as its decoded text; the envelope wins when it has one.
+ *      A malformed header mailparser reads only PARTLY (staging: `From: Name
+ *      <a@gmail.com<0612345678<<>` — the address is lost, 33 messages the server found
+ *      and the index did not) keeps its whole decoded text in `raw_addresses`, so the
+ *      lost word is found; a header the envelope did parse stores no such text.
+ *      Rows left short by the code before this are fetched again ONCE per generation
+ *      (`ADDRESS_CATCH_UP_GENERATION`), by UID list — only those rows, never the folder —
+ *      and not again on the next round.
  *   M. NUL IN A HEADER — a message whose subject, sender name, recipient names and
  *      attachment name carry U+0000 (seen in production: Postgres refuses `\u0000` in
  *      jsonb, the whole batch was rejected every round and the mailbox never advanced)
@@ -42,9 +55,11 @@
  *
  * NEGATIVE CONTROL (`--negative`): the indexer is loaded from a COPY of lib/searchIndexer.ts
  * where (1) the fetch query also asks for the message source, (2) the `uid > last_uid`
- * filter is removed and (3) U+0000 is no longer stripped from the rows. B, E and M MUST
- * turn red. What it proves: those arms are sensitive to a body fetch, to the quirk and to
- * a NUL reaching Postgres. What it does NOT prove: the other arms against other builds.
+ * filter is removed, (3) U+0000 is no longer stripped from the rows and (4) the raw
+ * address headers are no longer fetched. B, E, M and N MUST turn red. What it proves:
+ * those arms are sensitive to a body fetch, to the quirk, to a NUL reaching Postgres and
+ * to the envelope being trusted alone. What it does NOT prove: the other arms against
+ * other builds.
  */
 import './alias-resolver.mjs'
 import crypto from 'node:crypto'
@@ -88,21 +103,24 @@ let indexerHref = INDEXER_URL.href
 let tmp = null
 if (NEGATIVE) {
   let source = readFileSync(INDEXER_URL, 'utf8')
-  const query = /size: true \} as const/
+  const query = /size: true,\n  headers: \[\.\.\.RAW_ADDRESS_HEADERS\],\n/
   const filter = /^.*uid <= afterUid.*\n/m
   const nul = /\.replace\(\/\\u0000\/g, ''\)/
   if (!query.test(source) || !filter.test(source) || !nul.test(source)) harness('cannot find the fetch query, the quirk filter or the NUL stripping in lib/searchIndexer.ts')
   source = source
-    .replace(query, 'size: true, source: true } as const')
+    .replace(query, 'size: true, source: true,\n')
     .replace(filter, '')
     .replace(nul, '')
     .replace(/from '\.\/(\w+)'/g, (_, mod) => `from '${new URL(`../lib/${mod}.ts`, import.meta.url).href}'`)
+    .replace(/^import \{ simpleParser, type AddressObject, type ParsedMail \} from 'mailparser'$/m, `import { simpleParser } from '${import.meta.resolve('mailparser')}'`)
   tmp = mkdtempSync(join(tmpdir(), 'sidx-negative-'))
   const file = join(tmp, 'searchIndexer.ts')
   writeFileSync(file, source)
   indexerHref = pathToFileURL(file).href
 }
-const { processSearchIndex, INDEX_BATCH_SIZE } = await import(indexerHref)
+const { processSearchIndex, ADDRESS_CATCH_UP_GENERATION, INDEX_BATCH_SIZE, RAW_ADDRESS_HEADERS } = await import(indexerHref)
+/** The one header section the indexer may ask: the raw address fields, nothing of the body. */
+const HEADER_SECTION = `BODY.PEEK[HEADER.FIELDS (${RAW_ADDRESS_HEADERS.join(' ')})]`
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL })
 const sql = async (text, values = []) => (await pool.query(text, values)).rows
@@ -142,7 +160,7 @@ const row = async (accountId, folder, uid) =>
 /** The commands the fake server received since `from`. */
 const since = (imap, from) => imap.log.slice(from)
 const fetches = lines => lines.filter(l => /^\S+ UID FETCH /.test(l))
-const bodyAsked = lines => lines.filter(l => /\bBODY\[|\bBODY\.PEEK\[|\bRFC822(?!\.SIZE)/.test(l))
+const bodyAsked = lines => lines.filter(l => /\bBODY\[|\bBODY\.PEEK\[|\bRFC822(?!\.SIZE)/.test(l.split(HEADER_SECTION).join('')))
 
 const BIG = INDEX_BATCH_SIZE * 2 + 137 // three batches, the last one partial
 const imap = await startFakeImap({ folders: { INBOX: {}, Archive: {}, 'Old Mail': {}, Sent: { specialUse: '\\Sent' } } })
@@ -199,9 +217,9 @@ try {
   check('A9 the screen status counts it all', st.enabled && st.indexed === TOTAL && st.total === TOTAL && st.foldersComplete === 4 && st.foldersPending === 0 && st.syncedAt && st.error === null, JSON.stringify(st))
 
   console.log('B. never the body')
-  check('B1 no FETCH asked for a body, a section or RFC822 (other than .SIZE)', bodyAsked(lines).length === 0, bodyAsked(lines).slice(0, 3).join('\n'))
+  check('B1 no FETCH asked for a body, a section other than the address headers, or RFC822 (other than .SIZE)', bodyAsked(lines).length === 0, bodyAsked(lines).slice(0, 3).join('\n'))
   const items = [...new Set(fetches(lines).map(l => l.replace(/^.*FETCH \S+ /, '')))]
-  check('B2 the fetch item list is exactly the envelope set', items.length === 1 && items[0] === '(UID FLAGS BODYSTRUCTURE ENVELOPE INTERNALDATE RFC822.SIZE)', items.join(' | '))
+  check('B2 the fetch item list is exactly the envelope set plus the raw address headers', items.length === 1 && items[0] === `(UID FLAGS BODYSTRUCTURE ENVELOPE INTERNALDATE RFC822.SIZE ${HEADER_SECTION})`, items.join(' | '))
   const leaked = await sql(`SELECT uid FROM search_index WHERE account_id = $1 AND to_jsonb(search_index)::text ILIKE $2`, [account.id, `%${BODY_MARKER}%`])
   check('B3 no column of search_index holds the synthetic body', leaked.length === 0, `${leaked.length} row(s)`)
 
@@ -334,6 +352,83 @@ try {
   await processSearchIndex()
   check('J3 once reachable, the error clears and the rows arrive', (await getSearchIndexStatus(broken.id)).error === null && await count(broken.id) > 0)
 
+  // ── N. the server's envelope dropped an address ────────────────────────────────────
+  console.log('N. an address header the server\'s ENVELOPE left empty')
+  const FOLDED = 'folded.recipient@bench.invalid'
+  const nTo = imap.append('INBOX', { subject: 'envelope lost the To', envelopeEmpty: ['to'],
+    to: [{ name: '', address: FOLDED }], rawHeaders: { To: `${FOLDED}\r\n <${FOLDED}>` } })
+  const nCc = imap.append('INBOX', { subject: 'envelope lost the Cc', envelopeEmpty: ['cc'],
+    cc: [{ name: 'Copie Repliée', address: 'folded.copy@bench.invalid' }] })
+  const nFrom = imap.append('INBOX', { subject: 'envelope lost the From', envelopeEmpty: ['from'],
+    from: { name: 'Éric Replié', address: 'folded.sender@bench.invalid' } })
+  const nText = imap.append('INBOX', { subject: 'To header without any address', envelopeEmpty: ['to'],
+    to: [{ name: 'Liste Interne', address: '' }], rawHeaders: { To: '=?UTF-8?B?TGlzdGUgSW50ZXJuZQ==?=' } })
+  const nEnv = imap.append('INBOX', { subject: 'envelope wins over the raw header',
+    to: [{ name: 'Env Elope', address: 'env@bench.invalid' }], rawHeaders: { To: 'raw-only@bench.invalid' } })
+  await processSearchIndex()
+  const foundBy = async (term, uid) => (await searchIndexFolders(account.id, ['INBOX'], [term])).get('INBOX').messages.some(m => Number(m.uid) === uid)
+  const rTo = await row(account.id, 'INBOX', nTo.uid)
+  check('N1 To lost by the envelope: the row carries the raw header address and the message is found by it',
+    rTo?.to_text === FOLDED && await foundBy('folded.recipient', nTo.uid), JSON.stringify({ to: rTo?.to_text }))
+  const rCc = await row(account.id, 'INBOX', nCc.uid)
+  check('N2 Cc lost by the envelope: decoded name and address from the raw header, found by the address',
+    rCc?.cc_text === 'Copie Repliée <folded.copy@bench.invalid>' && await foundBy('folded.copy', nCc.uid), JSON.stringify({ cc: rCc?.cc_text }))
+  const rFrom = await row(account.id, 'INBOX', nFrom.uid)
+  check('N3 From lost by the envelope: name and address from the raw header, found by the address',
+    rFrom?.from_name === 'Éric Replié' && rFrom.from_address === 'folded.sender@bench.invalid' && await foundBy('folded.sender', nFrom.uid),
+    JSON.stringify({ name: rFrom?.from_name, address: rFrom?.from_address }))
+  const rText = await row(account.id, 'INBOX', nText.uid)
+  check('N4 a raw To with no address at all is kept as its decoded text and found by it',
+    rText?.to_text === 'Liste Interne' && await foundBy('liste interne', nText.uid), JSON.stringify({ to: rText?.to_text }))
+  const rEnv = await row(account.id, 'INBOX', nEnv.uid)
+  check('N5 the envelope wins when it carries an address (raw header ignored, no raw text stored)',
+    rEnv?.to_text === 'Env Elope <env@bench.invalid>' && rEnv.raw_addresses === '', JSON.stringify({ to: rEnv?.to_text, raw: rEnv?.raw_addresses }))
+  // The three malformed From headers measured on the staging (web forms), anonymised: the
+  // server's envelope is NIL, mailparser keeps the name and takes what follows the LAST `<`
+  // as the address — the real address, with its domain, is gone from the parsed columns.
+  const PHONE = 'AAAA AAAA <aaaa@gmail.invalid<0612345678<<>'
+  const FOLDED_PHONE = "Aaaa aaaa <aaa.aaa@gmail.invalid<0612345678<9 aaa aa a'aaaaa Aaaaaa<12345>"
+  const ENCODED_PHONE = 'Aaaa Aaaé <aaa99@gmail.invalid<0612345678<999 aaa>'
+  const nPhone = imap.append('INBOX', { subject: 'web form, phone after the address', envelopeEmpty: ['from'], rawHeaders: { From: PHONE } })
+  const nFoldedPhone = imap.append('INBOX', { subject: 'web form, folded', envelopeEmpty: ['from'],
+    rawHeaders: { From: "Aaaa aaaa <aaa.aaa@gmail.invalid<0612345678<9 aaa\r\n aa a'aaaaa Aaaaaa<12345>" } })
+  const nEncodedPhone = imap.append('INBOX', { subject: 'web form, encoded name', envelopeEmpty: ['from'],
+    rawHeaders: { From: '=?UTF-8?Q?Aaaa_Aaa=C3=A9?= <aaa99@gmail.invalid<0612345678<999 aaa>' } })
+  await processSearchIndex()
+  const rPhone = await row(account.id, 'INBOX', nPhone.uid)
+  check('N9 a malformed From the parser reads partly: name and leftover address for the display, the whole header text kept, found by the lost domain',
+    rPhone?.from_name === 'AAAA AAAA' && rPhone.from_address === '0612345678<<' && rPhone.raw_addresses === PHONE
+      && await foundBy('gmail', nPhone.uid) && await foundBy('aaaa@gmail.invalid', nPhone.uid),
+    JSON.stringify({ name: rPhone?.from_name, address: rPhone?.from_address, raw: rPhone?.raw_addresses }))
+  const rFoldedPhone = await row(account.id, 'INBOX', nFoldedPhone.uid)
+  check('N10 the same, folded over two lines: the text is unfolded and the lost address is found',
+    rFoldedPhone?.raw_addresses === FOLDED_PHONE && await foundBy('aaa.aaa@gmail', nFoldedPhone.uid), JSON.stringify({ raw: rFoldedPhone?.raw_addresses }))
+  const rEncodedPhone = await row(account.id, 'INBOX', nEncodedPhone.uid)
+  check('N11 the same, RFC 2047 name: the text is decoded, found by the decoded name and by the lost address',
+    rEncodedPhone?.raw_addresses === ENCODED_PHONE && await foundBy('aaaé', nEncodedPhone.uid) && await foundBy('aaa99@gmail', nEncodedPhone.uid),
+    JSON.stringify({ raw: rEncodedPhone?.raw_addresses }))
+  // Rows written by the code before this one, folder stamped by the previous generation:
+  // recipient and sender empty (generation 1's own criterion), the three web forms with
+  // their raw text not kept — plus the address-less `To` of N4, which has no `@` either.
+  await sql(`UPDATE search_index SET to_text = '', from_address = '' WHERE account_id = $1 AND folder = 'INBOX' AND uid = ANY($2::bigint[])`, [account.id, [nTo.uid, nFrom.uid]])
+  await sql(`UPDATE search_index SET raw_addresses = '' WHERE account_id = $1 AND folder = 'INBOX' AND uid = ANY($2::bigint[])`, [account.id, [nPhone.uid, nFoldedPhone.uid, nEncodedPhone.uid]])
+  await sql(`UPDATE search_index_folders SET address_catch_up_generation = $2 WHERE account_id = $1 AND folder = 'INBOX'`, [account.id, ADDRESS_CATCH_UP_GENERATION - 1])
+  const stale = [nTo.uid, nFrom.uid, nText.uid, nPhone.uid, nFoldedPhone.uid, nEncodedPhone.uid].sort((a, b) => a - b)
+  mark = imap.log.length
+  await processSearchIndex()
+  lines = since(imap, mark)
+  const listFetches = fetches(lines).filter(l => / UID FETCH \d+(,\d+)+ /.test(l))
+  check(`N6 the catch-up fetched exactly the ${stale.length} short rows, by list, no ranged refetch; the rows are filled again; the folder is stamped with the generation`,
+    listFetches.length === 1 && listFetches[0].includes(`UID FETCH ${stale.join(',')} `) && !fetches(lines).some(l => / UID FETCH \d+:\d+ /.test(l))
+      && (await row(account.id, 'INBOX', nTo.uid)).to_text === FOLDED && (await row(account.id, 'INBOX', nFrom.uid)).from_address === 'folded.sender@bench.invalid'
+      && (await row(account.id, 'INBOX', nPhone.uid)).raw_addresses === PHONE && await foundBy('gmail', nFoldedPhone.uid)
+      && Number((await cursor(account.id, 'INBOX')).address_catch_up_generation) === ADDRESS_CATCH_UP_GENERATION,
+    fetches(lines).join('\n'))
+  mark = imap.log.length
+  await processSearchIndex()
+  check('N7 the next round does not fetch them again', !fetches(since(imap, mark)).some(l => / UID FETCH \d+(,\d+)+ /.test(l)), fetches(since(imap, mark)).join('\n'))
+  check('N8 still no body asked, across every round', bodyAsked(since(imap, 0)).length === 0, bodyAsked(since(imap, 0)).slice(0, 3).join('\n'))
+
   // ── M. NUL in a header ─────────────────────────────────────────────────────────────
   console.log('M. a header carrying U+0000')
   const NUL = '\u0000'
@@ -375,7 +470,7 @@ try {
 }
 
 if (NEGATIVE) {
-  const expected = ['B1', 'E2', 'M1']
+  const expected = ['B1', 'E2', 'M1', 'N1', 'N2', 'N3', 'N4', 'N6', 'N9', 'N10', 'N11']
   const fell = expected.filter(id => failures.some(f => f.startsWith(id)))
   if (fell.length === expected.length) { console.log(`\nnegative control: ${failures.length} assertion(s) turned red, as expected (${fell.join(', ')})`); process.exit(0) }
   console.error(`\nSILENT NEGATIVE CONTROL: expected ${expected.join(', ')} to fall, got ${failures.join(', ') || 'nothing'}`)

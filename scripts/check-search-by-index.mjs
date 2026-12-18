@@ -453,8 +453,10 @@ try {
       same(single.index.unverified, [{ folder: 'Projects', syncedAt: null }]) && single.index.folders === 3, JSON.stringify(single.index))
     const params = new URLSearchParams({ q: 'facture', account: account.id, scope: 'folder', folder: 'Projects' })
     const one = await call(`/api/messages/search?${params}`, { cookie })
-    check('J3 scope=folder on a refused folder with nothing from the index still fails (500), as before',
-      one.status === 500 && /error/.test(one.text), `${one.status} ${one.text.slice(0, 120)}`)
+    check('J3 scope=folder on a refused folder with nothing from the index is refused (422 `imap_folder_not_found` naming the folder), nothing invented',
+      one.status === 422 && one.json?.code === 'imap_folder_not_found' && one.json?.field === 'folder'
+        && one.json?.error.includes('`Projects`'),
+      `${one.status} ${one.text.slice(0, 120)}`)
   } finally {
     delete imap.folders['\u0000unselectable']
     imap.folders.Projects = projectsState
