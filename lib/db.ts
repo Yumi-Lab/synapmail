@@ -1149,8 +1149,10 @@ export async function initDb(): Promise<void> {
   // reports (`STATUS MESSAGES`) so the screen can show "12 400 / 146 000". A changed
   // `uid_validity` means the UIDs no longer name the same messages: the folder restarts.
   // `reconciled_at` is the last time the folder's whole UID list was compared with the
-  // rows (`lib/searchIndexer.ts`); `last_error` on the mailbox row is what the screen
-  // shows when the server could not be reached.
+  // rows (`lib/searchIndexer.ts`); `addresses_backfilled_at` is when its rows left with
+  // an empty sender or recipient by the server's envelope were fetched again from the raw
+  // headers (once per folder); `last_error` on the mailbox row is what the screen shows
+  // when the server could not be reached.
   await query(`
     CREATE TABLE IF NOT EXISTS search_index_folders (
       account_id UUID NOT NULL REFERENCES email_accounts(id) ON DELETE CASCADE,
@@ -1161,9 +1163,11 @@ export async function initDb(): Promise<void> {
       complete BOOLEAN NOT NULL DEFAULT false,
       synced_at TIMESTAMPTZ,
       reconciled_at TIMESTAMPTZ,
+      addresses_backfilled_at TIMESTAMPTZ,
       PRIMARY KEY (account_id, folder)
     )
   `)
+  await query(`ALTER TABLE search_index_folders ADD COLUMN IF NOT EXISTS addresses_backfilled_at TIMESTAMPTZ`)
   // One row per message: envelope, flags, size and attachment NAMES (from the body
   // structure, never a downloaded part). No column holds any body text.
   await query(`

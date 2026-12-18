@@ -10,8 +10,9 @@
  *   CAPABILITY, LOGIN, NAMESPACE-less `LIST "" ""`, LIST, LSUB, STATUS, SELECT/EXAMINE,
  *   UID SEARCH (ALL, SEEN/UNSEEN, FLAGGED/UNFLAGGED, UID set, FROM/TO/CC/SUBJECT/TEXT/BODY,
  *   OR, NOT, parentheses, CHARSET), UID FETCH (UID, FLAGS, INTERNALDATE, RFC822.SIZE,
- *   ENVELOPE, BODYSTRUCTURE — and BODY[...] / RFC822, which answer the synthetic body so
- *   that a bench can PROVE the indexer never asks for them), UID STORE, EXPUNGE / UID
+ *   ENVELOPE, BODYSTRUCTURE, BODY.PEEK[HEADER.FIELDS (...)] — the raw header lines — and
+ *   BODY[...] / RFC822, which answer the synthetic body so that a bench can PROVE the
+ *   indexer never asks for them), UID STORE, EXPUNGE / UID
  *   EXPUNGE, UID COPY / UID MOVE, CREATE / RENAME / DELETE, NOOP, CLOSE, LOGOUT. Literal arguments (`{n}`) are
  *   accepted: imapflow sends non-ASCII search terms that way.
  *
@@ -20,7 +21,10 @@
  * per connection, so a bench can tell which connection asked, and count them.
  *
  * The IMAP quirk the indexer must survive is reproduced on purpose: `UID n:*` with `n`
- * above the highest UID still returns the LAST message (RFC 3501 §6.4.8).
+ * above the highest UID still returns the LAST message (RFC 3501 §6.4.8). So is the
+ * server-side envelope failure seen in production: a message with `envelopeEmpty:
+ * ['to']` answers NIL for `to` in its ENVELOPE while `SEARCH TO` and the raw `To` header
+ * (`rawHeaders: { To: '...' }` to override its text) still carry the address.
  *
  *   const imap = await startFakeImap({ user, pass, folders: { INBOX: { messages: [...] } } })
  *   imap.folders.INBOX.messages.push(imap.message({ uid: 9, subject: 'new' }))
@@ -44,13 +48,23 @@ const internalDate = d => {
   return `${p(d.getUTCDate())}-${MONTHS[d.getUTCMonth()]}-${d.getUTCFullYear()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())} +0000`
 }
 
+/** The server's parse of an address header — NIL when the bench says it failed. */
+const envelopeList = (m, field, list) => (m.envelopeEmpty.includes(field) ? 'NIL' : addressList(list))
 const envelope = m => [
   quote(m.date.toUTCString()),
   nstring(headerWord(m.subject ?? '')),
-  addressList([m.from]), addressList([m.from]), addressList([m.from]),
-  addressList(m.to), addressList(m.cc), 'NIL',
+  envelopeList(m, 'from', [m.from]), envelopeList(m, 'from', [m.from]), envelopeList(m, 'from', [m.from]),
+  envelopeList(m, 'to', m.to), envelopeList(m, 'cc', m.cc), 'NIL',
   nstring(m.inReplyTo), nstring(m.messageId),
 ].join(' ')
+
+/** The raw header lines of the fields asked, as a server hands them over (RFC 2047 names). */
+const addressHeader = list => list.map(a => (a.name ? `${headerWord(a.name)} <${a.address}>` : a.address)).join(', ')
+const RAW_HEADER = { FROM: m => addressHeader([m.from]), TO: m => addressHeader(m.to), CC: m => addressHeader(m.cc) }
+const rawHeaders = (m, fields) => fields.map(f => {
+  const value = m.rawHeaders[f.toUpperCase()] ?? RAW_HEADER[f.toUpperCase()]?.(m)
+  return value ? `${f}: ${value}\r\n` : ''
+}).join('') + '\r\n'
 
 const textPart = m => `("text" "plain" ("charset" "utf-8") NIL NIL "7bit" ${Buffer.byteLength(m.body)} ${m.body.split('\n').length} NIL NIL NIL NIL)`
 const attachmentPart = name =>
@@ -136,6 +150,8 @@ export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-s
     attachments: m.attachments ?? [],
     body: m.body ?? `SYNTHETIC-BODY-${m.uid} this text must never reach the index`,
     size: m.size ?? 2048 + m.uid,
+    envelopeEmpty: m.envelopeEmpty ?? [],
+    rawHeaders: Object.fromEntries(Object.entries(m.rawHeaders ?? {}).map(([k, v]) => [k.toUpperCase(), v])),
   })
   /** Appends a message to a folder with the folder's next UID. */
   const append = (path, m) => {
@@ -193,9 +209,17 @@ export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-s
 
   const fetchItems = (f, m, items) => {
     const parts = [`UID ${m.uid}`]
-    for (const it of items.flat()) {
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i]
+      if (Array.isArray(it)) continue
       const name = str(it).toUpperCase()
       if (name === 'UID') continue
+      else if (name === 'BODY.PEEK[HEADER.FIELDS' || name === 'BODY[HEADER.FIELDS') {
+        const fields = items[i + 1].map(str) // the field list, then the closing `]`
+        i += 2
+        const text = rawHeaders(m, fields)
+        parts.push(`BODY[HEADER.FIELDS (${fields.join(' ')})] {${Buffer.byteLength(text)}}\r\n${text}`)
+      }
       else if (name === 'FLAGS') parts.push(`FLAGS (${[...m.flags].join(' ')})`)
       else if (name === 'INTERNALDATE') parts.push(`INTERNALDATE ${quote(internalDate(m.date))}`)
       else if (name === 'RFC822.SIZE') parts.push(`RFC822.SIZE ${m.size}`)
