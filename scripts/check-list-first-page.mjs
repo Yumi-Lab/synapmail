@@ -63,6 +63,11 @@ const SYNC_DEADLINE_MS = 10_000
 const commandsOf = connection => connection.lines.map(l => l.replace(/^\S+ /, ''))
 const searches = lines => lines.filter(l => /\bSEARCH\b/.test(l))
 const shape = lines => lines.map(l => l.replace(/^((?:UID )?FETCH) \S+/, '$1 <range>'))
+// The request connection is the one that FETCHed the page. Never pick it by opening order: the
+// reconcile connection page 1 starts without waiting can register on the server after the
+// caller has already read `connections.length`, and would then pass for page 2's.
+const requestConnectionSince = before =>
+  imap.connections.slice(before).find(c => commandsOf(c).some(l => /^(?:UID )?FETCH /.test(l)))
 const waitFor = async (probe, deadline) => {
   const until = Date.now() + deadline
   for (;;) {
@@ -106,7 +111,8 @@ try {
   console.log('A. request path')
   const before1 = imap.connections.length
   const page1 = await listMessages(account, FOLDER, 1, PER_PAGE, 'all', userId)
-  const request1 = commandsOf(imap.connections[before1])
+  const connection1 = requestConnectionSince(before1)
+  const request1 = commandsOf(connection1)
   check(`page 1 returns ${PER_PAGE} messages, total ${SIZE}`, page1.messages.length === PER_PAGE && page1.total === SIZE,
     `got ${page1.messages.length} / ${page1.total}`)
   check('the connection that served page 1 sent no SEARCH', searches(request1).length === 0,
@@ -114,7 +120,8 @@ try {
 
   const before2 = imap.connections.length
   const page2 = await listMessages(account, FOLDER, 2, PER_PAGE, 'all', userId)
-  const request2 = commandsOf(imap.connections[before2])
+  const connection2 = requestConnectionSince(before2)
+  const request2 = commandsOf(connection2)
   check(`page 2 returns ${PER_PAGE} messages`, page2.messages.length === PER_PAGE)
   check('page 1 and page 2 send the same commands (FETCH range aside)',
     JSON.stringify(shape(request1)) === JSON.stringify(shape(request2)),
@@ -138,7 +145,7 @@ try {
   check(`the two pages are cached (${PER_PAGE * 2} rows)`, cached === PER_PAGE * 2)
   const syncConnections = imap.connections.filter(c => searches(commandsOf(c)).length > 0)
   check('the SEARCHes ran on a connection other than the request ones',
-    syncConnections.length > 0 && !syncConnections.includes(imap.connections[before1]) && !syncConnections.includes(imap.connections[before2]))
+    syncConnections.length > 0 && !syncConnections.includes(connection1) && !syncConnections.includes(connection2))
   const syncCommands = syncConnections.flatMap(c => searches(commandsOf(c)))
   check('that connection asked UID SEARCH ALL and UID SEARCH UNSEEN',
     syncCommands.some(l => /^UID SEARCH ALL$/.test(l)) && syncCommands.some(l => /^UID SEARCH UNSEEN$/.test(l)),
