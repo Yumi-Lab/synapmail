@@ -5,6 +5,8 @@ import { toImapConfig } from '@/lib/accounts'
 import { getAttachmentContent } from '@/lib/imap'
 import { isMachineRequest } from '@/lib/promptGuard'
 import { withApiLog } from '@/lib/apiLog'
+import { ATTACHMENT_PARAMS, refuseInvalidAccount, refuseInvalidUid, refuseUnknownParam } from '@/lib/apiInput'
+import { DEFAULT_FOLDER, imapFailureResponse } from '@/lib/imapFailure'
 
 export const dynamic = 'force-dynamic'
 
@@ -27,13 +29,19 @@ async function getHandler(
 
   const { searchParams } = new URL(req.url)
   const accountId = searchParams.get('account')
-  const folder = searchParams.get('folder') ?? 'INBOX'
+  const refused = refuseUnknownParam(req, 'attachment', ATTACHMENT_PARAMS)
+    ?? refuseInvalidUid(req, 'attachment', params.id)
+    ?? refuseInvalidAccount(req, accountId)
+  if (refused) return refused
+  const folderParam = searchParams.get('folder')
+  const folder = folderParam ?? DEFAULT_FOLDER
   const partIdx = parseInt(params.partId)
 
   if (!accountId) return new Response('account param required', { status: 400 })
 
+  let account: Awaited<ReturnType<typeof getAccessibleAccount>> = null
   try {
-    const account = await getAccessibleAccount(accountId, gate.ctx.id, [])
+    account = await getAccessibleAccount(accountId, gate.ctx.id, [])
     if (!account) return new Response('Account not found', { status: 404 })
 
     const attachment = await getAttachmentContent(toImapConfig(account), folder, params.id, partIdx)
@@ -57,7 +65,7 @@ async function getHandler(
       },
     })
   } catch (err) {
-    return new Response(String(err), { status: 500 })
+    return imapFailureResponse(req, 'attachment', err, { account, folderParam })
   }
 }
 

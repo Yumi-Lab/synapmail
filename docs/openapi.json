@@ -260,7 +260,10 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "422": {
-            "$ref": "#/components/responses/MailboxDesignation"
+            "$ref": "#/components/responses/CallerRefused"
+          },
+          "502": {
+            "$ref": "#/components/responses/MailServerFailed"
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
@@ -560,7 +563,7 @@
         ],
         "operationId": "listMessages",
         "summary": "One page of one folder",
-        "description": "A live IMAP read, not a database-only one. Snoozed messages are filtered out and `total` is adjusted. NON-STANDARD ENVELOPE: a bare object, not `{ data }`.",
+        "description": "A live IMAP read, not a database-only one, ordered by sent date (newest first) when the folder is indexed or the server has SORT — `order` says which order the page follows. Snoozed messages are filtered out and `total` is adjusted. NON-STANDARD ENVELOPE: a bare object, not `{ data }`.",
         "parameters": [
           {
             "$ref": "#/components/parameters/AccountQuery"
@@ -626,6 +629,14 @@
                     "total": {
                       "type": "integer"
                     },
+                    "order": {
+                      "type": "string",
+                      "enum": [
+                        "date",
+                        "arrival"
+                      ],
+                      "description": "How the page was cut from the folder. `date`: newest sent date first — from the search index when the folder is indexed and complete, else from the server's SORT. `arrival`: the server's sequence order (newest arrival first), the only order left when the server has no SORT and the folder no index — a message written in 2023 and moved in yesterday then leads. Absent only with `error`, when no mailbox is configured."
+                    },
                     "error": {
                       "type": "string",
                       "description": "Present with an empty page when no mailbox is configured."
@@ -639,7 +650,10 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "422": {
-            "$ref": "#/components/responses/MailboxDesignation"
+            "$ref": "#/components/responses/CallerRefused"
+          },
+          "502": {
+            "$ref": "#/components/responses/MailServerFailed"
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
@@ -701,7 +715,10 @@
             "$ref": "#/components/responses/NotFound"
           },
           "422": {
-            "$ref": "#/components/responses/MailboxDesignation"
+            "$ref": "#/components/responses/CallerRefused"
+          },
+          "502": {
+            "$ref": "#/components/responses/MailServerFailed"
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
@@ -755,7 +772,10 @@
             "$ref": "#/components/responses/NotFound"
           },
           "422": {
-            "$ref": "#/components/responses/MailboxDesignation"
+            "$ref": "#/components/responses/CallerRefused"
+          },
+          "502": {
+            "$ref": "#/components/responses/MailServerFailed"
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
@@ -791,7 +811,10 @@
             "$ref": "#/components/responses/NotFound"
           },
           "422": {
-            "$ref": "#/components/responses/MailboxDesignation"
+            "$ref": "#/components/responses/CallerRefused"
+          },
+          "502": {
+            "$ref": "#/components/responses/MailServerFailed"
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
@@ -872,7 +895,10 @@
             "$ref": "#/components/responses/NotFound"
           },
           "422": {
-            "$ref": "#/components/responses/MailboxDesignation"
+            "$ref": "#/components/responses/CallerRefused"
+          },
+          "502": {
+            "$ref": "#/components/responses/MailServerFailed"
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
@@ -1069,7 +1095,10 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "422": {
-            "$ref": "#/components/responses/MailboxDesignation"
+            "$ref": "#/components/responses/CallerRefused"
+          },
+          "502": {
+            "$ref": "#/components/responses/MailServerFailed"
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
@@ -1113,7 +1142,10 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "422": {
-            "$ref": "#/components/responses/MailboxDesignation"
+            "$ref": "#/components/responses/CallerRefused"
+          },
+          "502": {
+            "$ref": "#/components/responses/MailServerFailed"
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
@@ -7391,6 +7423,33 @@
             }
           }
         }
+      },
+      "CallerRefused": {
+        "description": "An input the caller can correct, refused before any database or mail-server access (`imap_folder_not_found` is the one exception: a folder the caller named, found missing on the server). Either the route's own refusal (`CallerError`) or, for a key, the gate's mailbox-designation refusal (`MailboxDesignationError`) — `unknown_account_param` (`?accountId=`) and `invalid_id` (a mailbox that is not a UUID) are raised with those same codes by the gate for a key and by the route for a session.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/CallerError"
+                },
+                {
+                  "$ref": "#/components/schemas/MailboxDesignationError"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "MailServerFailed": {
+        "description": "The mail server of the mailbox failed: the body names the mailbox and the folder.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/MailServerError"
+            }
+          }
+        }
       }
     },
     "schemas": {
@@ -7807,6 +7866,73 @@
         "properties": {
           "error": {
             "type": "string"
+          }
+        }
+      },
+      "CallerError": {
+        "type": "object",
+        "required": [
+          "error",
+          "code",
+          "field",
+          "docs"
+        ],
+        "description": "A 422: the caller's own input, refused. `code` is stable; `error` names the offending value and the accepted shape; `field` the query parameter (or `id` for a path segment); `docs` the absolute address of the route's section in the API document.",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "description": "`invalid_uid` (the path id is not an IMAP uid), `invalid_param` (`page`/`perPage` not a positive integer), `unknown_param` (a query parameter the route does not read; the message names the one meant), `imap_folder_not_found` (the `folder` the caller named is not on the server)."
+          },
+          "field": {
+            "type": "string"
+          },
+          "docs": {
+            "type": "string",
+            "format": "uri"
+          }
+        }
+      },
+      "MailServerError": {
+        "type": "object",
+        "required": [
+          "error",
+          "code",
+          "account",
+          "folder",
+          "docs"
+        ],
+        "description": "A 502: the mail server of the mailbox failed. `code` is stable: `imap_auth_failed` (credentials refused — update them, retrying does not help), `imap_folder_not_found` (the default folder is missing), `imap_unavailable` (connection refused, timed out or dropped — transient), `imap_command_failed` (the server answered NO or BAD; `error` carries its text).",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "account": {
+            "type": "object",
+            "required": [
+              "id",
+              "email"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "email": {
+                "type": "string"
+              }
+            }
+          },
+          "folder": {
+            "type": "string"
+          },
+          "docs": {
+            "type": "string",
+            "format": "uri"
           }
         }
       },
@@ -9816,7 +9942,7 @@
           "field",
           "docs"
         ],
-        "description": "A key's request named its mailbox badly. Refused by the gate before the route runs; `code` is stable, `field` says which designation to fix, `docs` links to the rule.",
+        "description": "A request named its mailbox badly. Refused by the gate before the route runs for a key; `unknown_account_param` and `invalid_id` are also raised by the mail-reading routes for a session, same code and same link. `code` is stable, `field` says which designation to fix, `docs` links to the rule.",
         "properties": {
           "error": {
             "type": "string",
@@ -9827,9 +9953,10 @@
             "enum": [
               "unknown_account_param",
               "account_conflict",
-              "account_required"
+              "account_required",
+              "invalid_id"
             ],
-            "description": "`unknown_account_param`: `?accountId=` in the URL, where only `account` names a mailbox. `account_conflict`: two designations name two mailboxes (URL vs body, body vs path…). `account_required`: no mailbox named and the key reaches none of its owner's own mailboxes, so there is no default to fall back to."
+            "description": "`invalid_id`: the named mailbox is not a UUID (an e-mail address, `None`), under any name — `account`, `body.accountId`, the path. `unknown_account_param`: `?accountId=` in the URL, where only `account` names a mailbox. `account_conflict`: two designations name two mailboxes (URL vs body, body vs path…). `account_required`: no mailbox named and the key reaches none of its owner's own mailboxes, so there is no default to fall back to."
           },
           "field": {
             "type": "string",

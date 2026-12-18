@@ -229,7 +229,7 @@ function readDoc(text) {
  */
 const ACCOUNT_SOURCE = readFileSync(join(ROOT, 'lib', 'apiKeyAccounts.ts'), 'utf8')
 const ACCOUNT_INPUT_CODES = [...(/export type AccountInputCode = ([^\n]+)/.exec(ACCOUNT_SOURCE)?.[1] ?? '').matchAll(/'([a-z_]+)'/g)].map(m => m[1])
-const ACCOUNT_DOC_ANCHOR = /const DOC_ANCHOR = '#([a-z-]+)'/.exec(ACCOUNT_SOURCE)?.[1]
+const ACCOUNT_DOC_ANCHOR = /const MAILBOX_ACCESS_ANCHOR = '#([a-z-]+)'/.exec(ACCOUNT_SOURCE)?.[1]
 
 const BREAK = (/--break=(\w+)/.exec(process.argv.join(' )')) || [])[1]
 

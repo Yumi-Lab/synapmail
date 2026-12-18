@@ -92,7 +92,7 @@ One list, one place: `listReachableAccounts` in `lib/apiKeyAccounts.ts` — the 
 
 #### One mailbox per request, under one name
 
-A request names its mailbox in the URL as `?account=<id>`, in a JSON body as `accountId` (or `account`), or in the path (`/api/accounts/<id>`, or the id of a rule/signature/webhook/document that belongs to a mailbox). The gate reads **every** place a key's request may name one, before the route runs, and they must all name the **same** mailbox — so the mailbox the gate checked is the mailbox the route acts on, whichever name that route reads. A request that breaks this is refused in `422`, before anything is read or written, with the envelope every refusal of this kind shares:
+A request names its mailbox in the URL as `?account=<id>`, in a JSON body as `accountId` (or `account`), or in the path (`/api/accounts/<id>`, or the id of a rule/signature/webhook/document that belongs to a mailbox). The gate reads **every** place a key's request may name one, before the route runs; each value must be a mailbox **UUID** (nothing else reaches a query — before this, an e-mail address given as the mailbox was handed to Postgres and came back as a 500 for a key), and they must all name the **same** mailbox — so the mailbox the gate checked is the mailbox the route acts on, whichever name that route reads. A request that breaks this is refused in `422`, before anything is read or written, with the envelope every refusal of this kind shares:
 
 ```json
 { "error": "unknown URL parameter accountId: name the mailbox with account",
@@ -106,8 +106,9 @@ A request names its mailbox in the URL as `?account=<id>`, in a JSON body as `ac
 | `unknown_account_param` | the URL carries `?accountId=`: only `account` names a mailbox in a URL. The gate used to accept both there, then the route read `?account=` only and served the default mailbox. | the URL parameter to drop (`accountId`) |
 | `account_conflict` | two designations name two mailboxes — `?account=A` with a body `{ "accountId": "B" }`, a body naming both, a path object of one mailbox with a body naming another. The gate used to check the first and the route acted on the second. | the designation that disagrees with the first one read (`body.accountId`, `account`, `path`…) |
 | `account_required` | the request names no mailbox, the route would fall back to the default one, and the key reaches none of its owner's own mailboxes | `account` — the URL parameter to add |
+| `invalid_id` | the named mailbox is not a UUID — an e-mail address, `None`; the message quotes the value. Checked before agreement and before any query, under every name. | the designation that is malformed (`account`, `body.accountId`, `path`) |
 
-`code` is stable and never renamed; `error` says what to change; `docs` points here. A mailbox that IS named but not granted keeps its `403 not_granted` above: that one is a missing right, this one is a malformed request. These refusals apply to key requests only; a session request is read by the route as before.
+`code` is stable and never renamed; `error` says what to change; `docs` points here. A mailbox that IS named but not granted keeps its `403 not_granted` above: that one is a missing right, this one is a malformed request. `account_conflict` and `account_required` apply to key requests only; a session request is read by the route as before — except `unknown_account_param` and `invalid_id`, which the mail-reading routes (`GET /api/messages`, `/api/messages/search`, `/api/messages/thread`, `/api/messages/[id]` and its attachment route, `GET /api/folders`) raise for a session too, same code, same message and same link, since they refuse every query parameter they do not read and every `account` that is not a UUID (see [Errors](#errors)).
 
 #### A shared mailbox, and what a key may do with it
 
@@ -162,9 +163,21 @@ The prose here stays the reference for the side effects and the error cases a co
 - `403 Forbidden` — authenticated but missing the required role (admin routes) or a disabled feature (e.g. `REGISTRATION_ENABLED=false`).
 - `404 Not Found` — resource doesn't exist, or exists but isn't owned by the caller (ownership is enforced by a `WHERE ... AND user_id = $N` / `account_id` join on every query — a foreign id you don't own reads as 404, not 403).
 - `400 Bad Request` — missing/invalid required fields.
+- `422 Unprocessable Entity` — `{ error, code, field, docs }`: an input the caller can correct, refused BEFORE any database or mail-server access. `code` is stable, `error` names the offending value and the accepted shape, `field` the parameter (query name, or `id` for a path segment), `docs` the absolute address of the route's own section here. On the mail-reading routes (`GET /api/messages`, `/api/messages/search`, `/api/messages/thread`, `/api/messages/[id]` and its attachment route, `GET /api/folders`):
+  - `invalid_id` — `account` is not a mailbox UUID (an e-mail address, for instance). Like `unknown_account_param` below, ONE code wherever it is raised — by the gate for a key, before the route and before any query, and by these routes for a session — and its `docs` link points to [Mailbox access](#mailbox-access) in both cases.
+  - `invalid_uid` — the path `id` of a message route is not an IMAP uid (a positive integer): `/api/messages/None`.
+  - `invalid_param` — `page` or `perPage` is not a positive integer.
+  - `unknown_param` — a query parameter the route does not read; the message names the one most likely meant (`per_page` → "use `perPage`") or lists the accepted names. Nothing is ignored silently: before this, `?accountId=` was dropped and the DEFAULT mailbox served instead.
+  - `unknown_account_param` — `?accountId=` in the URL: only `account` names a mailbox there. ONE code wherever it is raised — by the gate for a key (before the route, see [Mailbox access](#mailbox-access)) and by these routes for a session — and its `docs` link points to [Mailbox access](#mailbox-access) in both cases. The other codes of that section (`account_conflict`, `account_required`) are the gate's, keys only.
+  - `imap_folder_not_found` — the `folder` the caller NAMED does not exist on the mail server of that mailbox (`?folder=Nope`); the message names the folder and the mailbox address. Found on the mail server, not before it: this is the one 422 raised after a connection. List the folders with `GET /api/folders`.
+  - `invalid_body` — `PUT /api/accounts/[id]/search-index` only, see that route.
 - `409 Conflict` — duplicate unique constraint (e.g. registering an email that already exists).
-- `422 Unprocessable Entity` — a well-formed request the server refuses on its content, in the house envelope `{ error, code, field, docs }`: a mailbox named under the wrong parameter, twice, or not at all for a key that has no default — see [Mailbox access](#mailbox-access) for the codes.
-- `500 Internal Server Error` — `{ error: String(err) }`, generally an upstream IMAP/SMTP/DB failure.
+- `502 Bad Gateway` — `{ error, code, account: { id, email }, folder, docs }`: the MAIL SERVER of the mailbox failed, on the same mail-reading routes (plus `PATCH`/`DELETE /api/messages/[id]`). The body says which mailbox (id + address) and which folder; the server log carries the same two. `code` is stable:
+  - `imap_auth_failed` — the mail server refused the mailbox credentials (password changed or revoked). Every call on that mailbox fails the same way until its credentials are updated (`PATCH /api/accounts/[id]`); retrying does not help.
+  - `imap_folder_not_found` — the default folder (`INBOX`, no `folder` given) does not exist on the server. The same code is a 422 when the caller named the folder (above).
+  - `imap_unavailable` — the connection was refused, timed out, or was dropped by the server mid-session. Transient: retry later.
+  - `imap_command_failed` — the server answered `NO` or `BAD` to another command; `error` carries the server's text.
+- `500 Internal Server Error` — `{ error: String(err) }`: a failure that is neither the caller's nor the mail server's (database, SMTP, a bug).
 
 No rate limiting yet on Bearer keys — a single key can drive as much traffic as the underlying IMAP/SMTP servers allow.
 
@@ -335,7 +348,7 @@ Lists the IMAP folder tree for one account (defaults to the caller's default acc
 interface FolderInfo {
   name: string; path: string
   special: 'inbox' | 'sent' | 'drafts' | 'spam' | 'trash' | null
-  unreadCount: number  // authoritative SEARCH UNSEEN via mailbox_stats, falls back to cached-row count
+  unreadCount: number  // authoritative STATUS (UNSEEN) via mailbox_stats, falls back to cached-row count
 }
 ```
 Returns `{ data: [] }` (not an error) if the account has no folders synced yet or doesn't exist.
@@ -431,17 +444,23 @@ interface HiddenContentReport {
 > The four Bearer-readable routes below (`GET /api/messages`, `/api/messages/[id]`, `/api/messages/search`, `/api/messages/thread`) prefix their response with an `aiSafety` key when the caller uses an API key and the mailbox has the guard on — see [Prompt-injection guard](#prompt-injection-guard).
 
 ### `GET /api/messages?account=&folder=&page=&perPage=&filter=` 🔑 Bearer (`messages:read`)
-Paginated list for one folder. Live IMAP fetch (with `messages_cache` reconciliation on page 1 — see CLAUDE.md's IMAP section), not a DB-only read.
+Paginated list for one folder, **newest sent date first**. Live IMAP fetch (the `messages_cache` reconciliation and the unread count follow page 1 on their own connection — see CLAUDE.md's IMAP section), not a DB-only read.
 
-**Query params**: `account` (id, optional — defaults to the default account; for a key, the first mailbox it reaches, see [Mailbox access](#mailbox-access)), `folder` (default `INBOX`), `page` (default `1`), `perPage` (default `30`), `filter` (`all` | `unread` | `starred`, default `all`).
+**Query params**: `account` (id, optional — defaults to the default account; for a key, the first mailbox it reaches, see [Mailbox access](#mailbox-access)), `folder` (default `INBOX`), `page` (default `1`), `perPage` (default `30`), `filter` (`all` | `unread` | `starred`, default `all`). Any other name is refused in 422 `unknown_param` — `accountId` as `unknown_account_param` (see [Errors](#errors)).
 
 **Response** ⚠ non-standard envelope — bare object, not `{ data }`:
 ```ts
-{ messages: Message[]; total: number }
-// on IMAP failure: { error: string; messages: []; total: 0 }, status 500
+{ messages: Message[]; total: number; order: "date" | "arrival" }
+// on a mail-server failure: { error, code, account: { id, email }, folder, docs }, status 502 — see Errors
 // on "no account configured": { messages: []; total: 0, error: 'No account configured' }, status 200
 ```
 Each `Message` also carries `accountId`. Snoozed messages (`snoozed_messages`, not yet woken) are filtered out and `total` is adjusted accordingly.
+
+**`order`** says how the page was cut from the folder, so a reader knows what it is looking at:
+- `"date"` — newest sent date first (the `Date` header, the internal date when it is missing). Served from the local search index when the mailbox has one and the folder is complete (`search_index_folders.complete`; the messages that arrived since the indexer's last round lead the page, newest first, then the index by date), else by the server's `SORT (REVERSE DATE)` when it announces the `SORT` capability (RFC 5256 — Dovecot, Gmail, IONOS do).
+- `"arrival"` — the server's sequence order, newest arrival first: the only order left when the server has no `SORT` and the folder no index. A folder into which other folders were merged then lists a message written in 2023 and moved in yesterday at the top — that is what this value warns about. The `total` and the message fields are the same in both cases.
+
+`filter=unread|starred` follows the same rule (`SORT` when the server has it, else arrival order; the index is not used for a filtered view, its flags being refreshed only by its reconcile). With `sort=priority`, the page is cut as `order` says, then re-ordered by priority score.
 
 ```ts
 interface Message {

@@ -5,11 +5,13 @@ import { fallbackAccount } from '@/lib/apiKeyAccounts'
 import { searchMessages } from '@/lib/imap'
 import { guardApiPayload, isMachineRequest } from '@/lib/promptGuard'
 import { withApiLog } from '@/lib/apiLog'
+import { THREAD_PARAMS, refuseInvalidAccount, refuseUnknownParam } from '@/lib/apiInput'
+import { DEFAULT_FOLDER, imapFailureResponse } from '@/lib/imapFailure'
 
 export const dynamic = 'force-dynamic'
 
 type AccountRow = {
-  id: string; imap_host: string; imap_port: number; imap_secure: boolean;
+  id: string; email: string; imap_host: string; imap_port: number; imap_secure: boolean;
   username: string; password_encrypted: string; prompt_guard: boolean;
   oauth_provider: string | null; oauth_access_token: string | null;
   oauth_refresh_token: string | null; oauth_expires_at: number | null;
@@ -29,8 +31,11 @@ async function getHandler(req: Request) {
 
   const { searchParams } = new URL(req.url)
   const rawSubject = searchParams.get('subject')
-  const folder = searchParams.get('folder') ?? 'INBOX'
+  const folderParam = searchParams.get('folder')
+  const folder = folderParam ?? DEFAULT_FOLDER
   const accountParam = searchParams.get('account')
+  const refused = refuseUnknownParam(req, 'thread', THREAD_PARAMS) ?? refuseInvalidAccount(req, accountParam)
+  if (refused) return refused
 
   if (!rawSubject) {
     return NextResponse.json({ messages: [] })
@@ -42,8 +47,8 @@ async function getHandler(req: Request) {
     return NextResponse.json({ messages: [] })
   }
 
+  let account: AccountRow | null = null
   try {
-    let account: AccountRow | null
     if (accountParam) {
       account = await getAccessibleAccount(accountParam, authCtx.id, [])
     } else {
@@ -81,11 +86,12 @@ async function getHandler(req: Request) {
     // Sort oldest first
     filtered.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
 
+    const accountId = account.id
     return NextResponse.json(guardApiPayload({
-      messages: filtered.map(m => ({ ...m, accountId: account.id }))
+      messages: filtered.map(m => ({ ...m, accountId }))
     }, { enabled: isMachineRequest(req) && account.prompt_guard }))
   } catch (err) {
-    return NextResponse.json({ error: String(err), messages: [] }, { status: 500 })
+    return imapFailureResponse(req, 'thread', err, { account, folderParam })
   }
 }
 

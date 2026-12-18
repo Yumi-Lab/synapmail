@@ -78,7 +78,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   Bearer est refusé en `422 unknown_account_param` (seul `account` nomme une boîte dans une URL). La
   barrière l'acceptait, puis aucune route ne le lisait et la boîte par défaut était servie en silence. Un
   client qui l'utilisait doit écrire `?account=`. Les routes réservées à la session qui lisent `accountId`
-  en URL (`/api/drafts`, `/api/track/status`) ne passent pas par là et ne changent pas.
+  en URL (`/api/drafts`, `/api/track/status`) ne passent pas par là et ne changent pas. Les routes de lecture
+  du courrier (`GET /api/messages`, `/api/messages/search`, `/api/messages/thread`, `/api/messages/[id]` et sa
+  pièce jointe, `GET /api/folders`) refusent tout paramètre d'URL qu'elles ne lisent pas (`422 unknown_param`,
+  lot « refus 422 ») : pour `?accountId=` elles rendent, en SESSION aussi, le refus de la barrière — même code
+  `unknown_account_param`, même message, même lien `#mailbox-access`, une seule fonction
+  (`unknownAccountParam`, `lib/apiKeyAccounts.ts`), jamais un second code pour la même faute.
 - **Les refus 422 de désignation** partagent l'enveloppe maison `{ error, code, field, docs }` (`docs` →
   `docs/API.md#mailbox-access`, bâti sur l'origine configurée) ; une boîte NOMMÉE mais non cochée garde son
   `403 not_granted`. `docs/API.md` dit la règle et liste les trois codes ; `docs/openapi.json` déclare la
@@ -98,6 +103,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased] — fork Yumi-Lab — 2026-12-17
 
 ### Fixed
+- **Une boîte mal formée passée à une CLÉ rendait 500 au lieu de 422** (`lib/apiKeyAccounts.ts` →
+  `accountIdFromRequest`). Mesuré sur le staging le 18/12/2026 : `GET /api/messages?account=someone@example.invalid`
+  avec une clé Bearer → 500, corps vide, journal « invalid input syntax for type uuid » ; la même requête en session
+  rendait bien 422 `invalid_id`. Cause : la barrière (« la clé atteint-elle cette boîte ? ») envoyait la valeur brute
+  à Postgres AVANT que la route ne la valide. Désormais la barrière vérifie la forme de CHAQUE désignation de boîte
+  (`?account=`, `body.accountId`, `/api/accounts/<id>`) avant toute requête SQL et refuse en **422** `invalid_id`
+  avec le `field` fautif, le même code, le même message et le même lien (`#mailbox-access`) que la route en session :
+  une seule fonction (`invalidAccountId`), appelée des deux côtés. Le contrôle de forme est l'exact 8-4-4-4-12
+  (`isUuid`, lib/ged/documents.ts), partout. Banc : `scripts/check-api-refusals.mjs` bras D (barrière réelle, base
+  stubbée) — rouge avant (la barrière rendait la valeur brute comme id de boîte), vert après.
 - **Index de recherche : un caractère NUL (U+0000) dans un en-tête bloquait la boîte** (`lib/searchIndexer.ts`).
   Mesuré en production sur 38 boîtes indexées : 2 restaient figées, `last_error` = « unsupported Unicode
   escape sequence ». Un nom, une adresse, un objet ou un nom de pièce jointe portant U+0000 faisait refuser
@@ -108,6 +123,45 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   serveur IMAP dont une enveloppe porte U+0000 dans chaque champ texte : rouge avant (erreur Postgres,
   boîte bloquée, message suivant non indexé), vert après (message indexé et trouvé par le reste de son
   objet, le lot suivant avance, aucune erreur) ; le contrôle négatif rougit sans le retrait.
+- **Première page d'un dossier aussi rapide que la deuxième** (`GET /api/messages`). Mesuré en production
+  les 16-17/12/2026 sur une boîte de ~160 000 messages : page 1 en 4,5 s, page 2 en 1,15 s, parce que la page 1
+  attendait un `SEARCH ALL` (rapprochement du cache) et un `SEARCH UNSEEN` (compteur de non-lus) avant de
+  répondre. Les deux sortent du chemin de la réponse : `syncMailboxStats()` (lib/imap.ts) les joue après la
+  réponse, sur sa propre connexion, un seul passage en vol par boîte et dossier. Le compteur et le
+  rapprochement restent exacts. Banc : `scripts/check-list-first-page.mjs` (faux serveur IMAP, données
+  synthétiques).
+  Second temps (staging 18/12/2026, 167 668 messages : page 1 encore à 2,2–2,8 × page 2, pour un critère de
+  1,3 ×) : même hors du chemin de la réponse, le `SEARCH ALL` rendait ~1,2 Mo d'UID que CE processus analysait
+  et poussait vers Postgres pendant que la requête suivante tournait. Le passage ne demande plus au serveur
+  que ce qui peut être fantôme — les UID déjà en cache (`UID SEARCH UID a:b,…`) — et le compteur par
+  `STATUS <dossier> (UNSEEN)` (un nombre, pas la liste des non-lus) ; il coûte la taille du cache, plus celle
+  du dossier. Mesuré sur un faux dossier de 160 000 messages : passage seul 560 ms → 48 ms ; page 1 /
+  page 2 = 2,11 → 0,97 (même sonde, même base). Seules les lignes lues au début du passage peuvent être
+  élaguées : une ligne mise en cache par une requête concurrente n'est jamais prise pour un fantôme.
+- **Une panne du serveur de courrier dit quoi et où** (`lib/imapFailure.ts`, routes de lecture du courrier
+  `GET /api/messages`, `/api/messages/search`, `/api/messages/thread`, `GET|PATCH|DELETE /api/messages/[id]`, sa
+  pièce jointe, `GET /api/folders`). Mesuré en production (6 h de journal des clés) : 471 « IMAP error: Command
+  failed » rendues en 500 `{ error }` sans nommer la boîte ni le dossier — pour la plupart une boîte dont le mot
+  de passe est refusé. Désormais un échec du serveur IMAP rend **502** `{ error, code, account: { id, email },
+  folder, docs }` avec un `code` stable (`imap_auth_failed`, `imap_folder_not_found`, `imap_unavailable`,
+  `imap_command_failed`), et le journal serveur nomme la boîte et le dossier. Un dossier NOMMÉ par l'appelant que
+  le serveur n'a pas est une faute d'appelant : **422** `imap_folder_not_found` sur `folder`, avec le nom fautif.
+  Les erreurs qui ne viennent pas du serveur de courrier gardent leur 500. Une seule fonction de traduction,
+  appelée depuis le `catch` de chaque route. Banc : `scripts/check-imap-failures.mjs` (gestionnaires réels,
+  faux serveur IMAP : LOGIN refusé, dossier absent, connexion refusée, connexion coupée après LOGIN).
+- **Une liste de dossier est rendue par date, et le dit** (`listMessages`, lib/imap.ts ; `GET /api/messages`).
+  Mesuré en production : un dossier dans lequel on avait fusionné d'autres dossiers était listé dans l'ordre
+  d'ARRIVÉE (numéros de séquence), un mail de 2023 déplacé la veille apparaissait en tête. Désormais la page est
+  découpée par date d'envoi décroissante : depuis l'index de recherche local quand la boîte en a un et que le
+  dossier est complet (les messages arrivés depuis la dernière passe de l'indexeur ouvrent la page, puis l'index
+  par date ; seuls les UID de la page sont FETCHés), sinon par `UID SORT (REVERSE DATE)` quand le serveur
+  annonce `SORT` (RFC 5256 ; imapflow n'a pas de `sort()`, la commande passe par son `exec`), sinon l'ordre
+  d'arrivée comme avant. La réponse porte un champ ADDITIF `order: "date" | "arrival"` ; mêmes champs de
+  message, même `total`. La page elle-même est rendue dans cet ordre (un serveur répond à un FETCH dans le
+  sien). Les vues `unread`/`starred` suivent la même règle (sans l'index, dont les drapeaux ne sont rafraîchis
+  que par son rapprochement). `docs/API.md` documente `order` ; `docs/openapi.json` porte `order` et les
+  réponses 422 (`CallerError`) et 502 (`MailServerError`) des trois lots. Banc : `scripts/check-list-order.mjs`
+  (deux faux serveurs IMAP, sans et avec `SORT` ; dossier fusionné synthétique ; index ; gestionnaire réel).
 
 ## [Unreleased] — fork Yumi-Lab (branche `feat/search-index`) — un index local des en-têtes, par boîte — 2026-12-16
 

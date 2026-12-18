@@ -22,7 +22,9 @@ import { luhnOk, reducedIban, tvaFrOk, type Identifier } from './patterns'
  * une seule source, sinon la barrière et la route pourraient répondre deux boîtes différentes.
  */
 /** Un identifiant d'objet est un UUID : tout le reste (`unfiled`, `run`, une faute de frappe) n'en désigne aucun — plutôt qu'un 500 de Postgres. */
-export const isUuid = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f-]{36}$/i.test(v)
+/** The exact form (8-4-4-4-12 hex): Postgres rejects anything else against a uuid column, with a 500 unless refused first. */
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+export const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_RE.test(v)
 
 export const ACCOUNT_OF_DOCUMENT = 'SELECT account_id AS id FROM ged_documents WHERE id = $1'
 export const ACCOUNT_OF_FOLDER = 'SELECT account_id AS id FROM ged_folders WHERE id = $1'
