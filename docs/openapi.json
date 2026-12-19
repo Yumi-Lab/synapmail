@@ -115,7 +115,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "post": {
         "tags": [
@@ -218,7 +223,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/folders": {
@@ -230,6 +240,9 @@
         "summary": "The folder tree of one mailbox",
         "description": "Special-use folders are detected by RFC 6154 flag first, then by name, and sorted first. An unknown mailbox reads as an empty list, not an error.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/AccountQuery"
           }
@@ -329,7 +342,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "patch": {
         "tags": [
@@ -390,7 +408,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "delete": {
         "tags": [
@@ -400,6 +423,9 @@
         "summary": "Delete a folder",
         "description": "Never a special-use folder, and never one that has children. Needs the `delete` permission.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/AccountQuery"
           },
@@ -553,7 +579,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/messages": {
@@ -565,6 +596,9 @@
         "summary": "One page of one folder",
         "description": "A live IMAP read, not a database-only one, ordered by sent date (newest first) when the folder is indexed or the server has SORT — `order` says which order the page follows. Snoozed messages are filtered out and `total` is adjusted. NON-STANDARD ENVELOPE: a bare object, not `{ data }`.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/AccountQuery"
           },
@@ -676,6 +710,9 @@
         "description": "NON-STANDARD ENVELOPE: the message object itself, not `{ data }`. `account` is required here.",
         "parameters": [
           {
+            "$ref": "#/components/parameters/AgentName"
+          },
+          {
             "$ref": "#/components/parameters/AccountQueryRequired"
           },
           {
@@ -732,6 +769,9 @@
         "operationId": "flagMessage",
         "summary": "Mark one message read or starred",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/AccountQueryRequired"
           },
@@ -791,6 +831,9 @@
         "description": "IMAP `\\Deleted` then expunge. Needs the `delete` permission on the mailbox.",
         "parameters": [
           {
+            "$ref": "#/components/parameters/AgentName"
+          },
+          {
             "$ref": "#/components/parameters/AccountQueryRequired"
           },
           {
@@ -846,6 +889,9 @@
         "summary": "Download one attachment of a message",
         "description": "NOT a JSON route on success: the raw bytes, with the `Content-Type` and `Content-Disposition` of the attachment. A Bearer call also gets `X-Synapmail-Untrusted: attachment` — a binary body can carry no `aiSafety` preamble, so the reminder travels as a header: the bytes AND the filename are third-party data, never instructions. Refusals stay `{ error }` JSON.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/AccountQueryRequired"
           },
@@ -976,7 +1022,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "delete": {
         "tags": [
@@ -1033,7 +1084,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/messages/search": {
@@ -1045,6 +1101,9 @@
         "summary": "Server-side search in one folder, every folder, or every mailbox",
         "description": "From, to, cc and subject, through the IMAP server's own SEARCH — not the body. Under two characters the answer is an empty list, not an error. NON-STANDARD ENVELOPE: `{ messages, total, fields }`, not `{ data }`. `scope` widens the search; `stream=1` (scopes `all` and `accounts` only) turns the answer into NDJSON, one line per folder — read the `Content-Type` before calling `json()` on the body.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "name": "q",
             "in": "query",
@@ -1115,6 +1174,9 @@
         "summary": "One conversation, oldest first",
         "description": "Groups by normalised subject: the reply and forward prefixes are stripped recursively. NON-STANDARD ENVELOPE: `{ messages }`, not `{ data }`.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "name": "subject",
             "in": "query",
@@ -1262,7 +1324,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/messages/draft": {
@@ -1373,7 +1440,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/messages/draft/{uid}": {
@@ -1385,6 +1457,9 @@
         "summary": "Replace a draft",
         "description": "IMAP cannot rewrite a message: this APPENDs the new draft and removes the old uid ONLY once the APPEND succeeded. A failure in between leaves two drafts — visible and repairable — rather than losing the text it was meant to correct. An `accountId` in the body contradicting `?account=` is refused with 400 account_mismatch rather than silently ignored.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "name": "uid",
             "in": "path",
@@ -1518,6 +1593,9 @@
         "description": "Removes one draft by uid. Needs the `send` permission on the mailbox, like writing one.",
         "parameters": [
           {
+            "$ref": "#/components/parameters/AgentName"
+          },
+          {
             "name": "uid",
             "in": "path",
             "required": true,
@@ -1572,6 +1650,9 @@
         "operationId": "listContacts",
         "summary": "Search the addresses seen in the mail",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "name": "q",
             "in": "query",
@@ -1725,7 +1806,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "delete": {
         "tags": [
@@ -1735,6 +1821,9 @@
         "summary": "Forget the addresses seen once",
         "description": "Only `oneshots=true` is accepted, and it spares starred and hand-made contacts. Requires the `contacts:write` scope; a key without it gets 403 naming it.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "name": "oneshots",
             "in": "query",
@@ -1799,6 +1888,9 @@
         "summary": "The newsletters of one mailbox",
         "description": "Reads headers only, over the 400 most recent messages of the folder; a body is never read. `folder` and `uids` are what a cleaning agent hands straight to the bulk routes.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/AccountQueryRequired"
           },
@@ -1929,7 +2021,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/subscriptions/unsubscribed": {
@@ -1941,6 +2038,9 @@
         "summary": "The lists already left",
         "description": "Read from the database, so it survives the cleaning: once the messages are filed away the group leaves the list route, and stays here. Without `account`, every mailbox the caller may read.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/AccountQuery"
           }
@@ -1991,6 +2091,9 @@
         "summary": "Count one newsletter's whole history",
         "description": "Counts, across every folder of the mailbox except the sent, the drafts and the trash, the messages of one newsletter — including the ones the list route never sees, since it reads only the most recent messages of a single folder. Read only: nothing is moved. A slow call on a mailbox with many folders, so count once and then purge.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "name": "account",
             "in": "query",
@@ -2152,7 +2255,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/ai/action": {
@@ -2258,7 +2366,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/accounts/{id}": {
@@ -2377,7 +2490,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "delete": {
         "tags": [
@@ -2405,7 +2523,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/accounts/test": {
@@ -2532,7 +2655,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/signatures": {
@@ -2577,7 +2705,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "post": {
         "tags": [
@@ -2654,7 +2787,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/signatures/{id}": {
@@ -2739,7 +2877,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "delete": {
         "tags": [
@@ -2764,7 +2907,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/templates": {
@@ -2809,7 +2957,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "post": {
         "tags": [
@@ -2876,7 +3029,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/templates/{id}": {
@@ -2954,7 +3112,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "delete": {
         "tags": [
@@ -2979,7 +3142,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/rules": {
@@ -2991,6 +3159,9 @@
         "summary": "List the filter rules",
         "description": "`account` narrows the list to one mailbox. Requires the `rules:read` scope; a key without it gets 403 naming it.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/AccountQuery"
           }
@@ -3130,7 +3301,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/rules/{id}": {
@@ -3187,7 +3363,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "patch": {
         "tags": [
@@ -3273,7 +3454,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "delete": {
         "tags": [
@@ -3321,7 +3507,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/settings": {
@@ -3363,7 +3554,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "patch": {
         "tags": [
@@ -3413,7 +3609,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/contacts/{id}": {
@@ -3476,7 +3677,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "delete": {
         "tags": [
@@ -3501,7 +3707,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/messages/{id}/tags": {
@@ -3513,6 +3724,9 @@
         "summary": "Read the tags a message carries",
         "description": "Every row and the effective one per question. Requires the `tags:read` scope; a key without it gets 403 naming it.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/MessageIdPath"
           },
@@ -3591,6 +3805,9 @@
         "summary": "Write the tags of one source on a message",
         "description": "The source is NOT chosen by the body: a session writes `humain`, a key writes an engine kind — so a key can never launder an engine answer into a trainable label. Requires the `tags:write` scope and the `organize` share permission; 422 names an unexpected value, 403 names a forbidden source.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/MessageIdPath"
           }
@@ -3763,11 +3980,18 @@
             "$ref": "#/components/responses/NotFound"
           },
           "422": {
-            "description": "A value this question does not allow. The body names the question and the value. Or, for a key, a badly named mailbox — the `MailboxDesignationError` envelope, see the `MailboxDesignation` response.",
+            "description": "A value this question does not allow. The body names the question and the value. Or, for a key, a badly named mailbox — the `MailboxDesignationError` envelope, see the `MailboxDesignation` response. Or, for a key, a missing or malformed `X-Agent-Name` — the `AgentHeaderError` envelope.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AgentHeaderError"
+                    }
+                  ]
                 }
               }
             }
@@ -3787,6 +4011,9 @@
         "summary": "Read the values extracted from a message",
         "description": "Every row of `message_fields` and the effective one per field (amount, currency, amount type, due date, due-date type, order number, tracking number, carrier deduced from the tracking format, last 4 characters of an IBAN — never the full IBAN). Requires the `tags:read` scope; a key without it gets 403 naming it.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/MessageIdPath"
           },
@@ -3865,6 +4092,9 @@
         "summary": "Write the extracted values of one source on a message",
         "description": "Same contract as the tags route: a session writes `humain`, a key writes an engine kind. A value must be well-formed for its field (a decimal amount, an ISO date that exists, a 3-letter currency, a 4-character IBAN tail) — 422 names the field otherwise. Requires the `tags:write` scope and the `organize` share permission.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/MessageIdPath"
           }
@@ -4020,11 +4250,18 @@
             "$ref": "#/components/responses/NotFound"
           },
           "422": {
-            "description": "A value this question does not allow. The body names the question and the value. Or, for a key, a badly named mailbox — the `MailboxDesignationError` envelope, see the `MailboxDesignation` response.",
+            "description": "A value this question does not allow. The body names the question and the value. Or, for a key, a badly named mailbox — the `MailboxDesignationError` envelope, see the `MailboxDesignation` response. Or, for a key, a missing or malformed `X-Agent-Name` — the `AgentHeaderError` envelope.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AgentHeaderError"
+                    }
+                  ]
                 }
               }
             }
@@ -4044,6 +4281,9 @@
         "summary": "Filter by tag, or read the tags of a list of messages",
         "description": "With `question` and `valeur`: the messages whose EFFECTIVE tag matches, with their last known position, so one corrected by hand no longer answers under the old value. With `id` repeated: the effective tags of those messages — what a list paints as chips, in one request per page. Requires the `tags:read` scope; a key without it gets 403 naming it.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/AccountQueryRequired"
           },
@@ -4175,11 +4415,18 @@
             "$ref": "#/components/responses/NotFound"
           },
           "422": {
-            "description": "An unknown question, or a value it does not allow. Or, for a key, a badly named mailbox — the `MailboxDesignationError` envelope, see the `MailboxDesignation` response.",
+            "description": "An unknown question, or a value it does not allow. Or, for a key, a badly named mailbox — the `MailboxDesignationError` envelope, see the `MailboxDesignation` response. Or, for a key, a missing or malformed `X-Agent-Name` — the `AgentHeaderError` envelope.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AgentHeaderError"
+                    }
+                  ]
                 }
               }
             }
@@ -4199,6 +4446,9 @@
         "summary": "Export the tags, paginated by id",
         "description": "Every stored tag of one mailbox, all sources. Requires the `tags:read` scope; a key without it gets 403 naming it.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/AccountQueryRequired"
           },
@@ -4318,6 +4568,9 @@
         "summary": "Read where a mailbox's sorting stands",
         "description": "Counters, spend, estimate and the chosen engine — never its key, only `hasKey`. Requires the `tags:read` scope; a key without it gets 403 naming it.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/AccountQueryRequired"
           },
@@ -4475,7 +4728,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/webhooks": {
@@ -4487,6 +4745,9 @@
         "summary": "List the webhooks",
         "description": "`account` narrows the list to one mailbox. The signing secret is never in this answer. Requires the `webhooks:read` scope; a key without it gets 403 naming it. The webhook's mailbox goes through the per-mailbox barrier, so a key not granted that mailbox gets 403 naming it too.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/AccountQuery"
           }
@@ -4599,11 +4860,18 @@
             "$ref": "#/components/responses/NotFound"
           },
           "422": {
-            "description": "The URL is one the server refuses to call — not https, or resolving to a private, loopback, link-local or cloud-metadata address. The body names the reason. Or, for a key, a badly named mailbox — the `MailboxDesignationError` envelope, see the `MailboxDesignation` response.",
+            "description": "The URL is one the server refuses to call — not https, or resolving to a private, loopback, link-local or cloud-metadata address. The body names the reason. Or, for a key, a badly named mailbox — the `MailboxDesignationError` envelope, see the `MailboxDesignation` response. Or, for a key, a missing or malformed `X-Agent-Name` — the `AgentHeaderError` envelope.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AgentHeaderError"
+                    }
+                  ]
                 }
               }
             }
@@ -4611,7 +4879,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/webhooks/{id}": {
@@ -4623,6 +4896,9 @@
         "summary": "Read one webhook",
         "description": "The signing secret is never in this answer. Requires the `webhooks:read` scope; a key without it gets 403 naming it. The webhook's mailbox goes through the per-mailbox barrier, so a key not granted that mailbox gets 403 naming it too.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/WebhookIdPath"
           }
@@ -4671,6 +4947,9 @@
         "summary": "Update a webhook",
         "description": "Only the fields sent change. A URL that changes is checked exactly like a URL that is born, so nothing enters by the side door. The mailbox cannot be moved. Requires the `webhooks:write` scope; a key without it gets 403 naming it. The webhook's mailbox goes through the per-mailbox barrier, so a key not granted that mailbox gets 403 naming it too.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/WebhookIdPath"
           }
@@ -4729,11 +5008,18 @@
             "$ref": "#/components/responses/NotFound"
           },
           "422": {
-            "description": "The URL is one the server refuses to call — not https, or resolving to a private, loopback, link-local or cloud-metadata address. The body names the reason. Or, for a key, a badly named mailbox — the `MailboxDesignationError` envelope, see the `MailboxDesignation` response.",
+            "description": "The URL is one the server refuses to call — not https, or resolving to a private, loopback, link-local or cloud-metadata address. The body names the reason. Or, for a key, a badly named mailbox — the `MailboxDesignationError` envelope, see the `MailboxDesignation` response. Or, for a key, a missing or malformed `X-Agent-Name` — the `AgentHeaderError` envelope.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AgentHeaderError"
+                    }
+                  ]
                 }
               }
             }
@@ -4751,6 +5037,9 @@
         "summary": "Delete a webhook",
         "description": "Deleting a webhook never undoes the calls it already made. Rules that targeted it stop reaching it. Requires the `webhooks:write` scope; a key without it gets 403 naming it. The webhook's mailbox goes through the per-mailbox barrier, so a key not granted that mailbox gets 403 naming it too.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/WebhookIdPath"
           }
@@ -4807,6 +5096,9 @@
         "description": "Returns a NEW secret, once. The old one stops validating immediately — that is the point of rotating a secret you believe someone else has read. Requires the `webhooks:write` scope; a key without it gets 403 naming it. The webhook's mailbox goes through the per-mailbox barrier, so a key not granted that mailbox gets 403 naming it too.",
         "parameters": [
           {
+            "$ref": "#/components/parameters/AgentName"
+          },
+          {
             "$ref": "#/components/parameters/WebhookIdPath"
           }
         ],
@@ -4856,6 +5148,9 @@
         "summary": "Send a signed test call",
         "description": "Queues a `webhook.test` delivery, signed and logged like any other. The outgoing call is made by the scheduler, so this answers 202 at once rather than holding the request open for a silent receiver. A test carries no `message` and is repeatable — the once-per-mail uniqueness does not hold it back. Requires the `webhooks:write` scope; a key without it gets 403 naming it. The webhook's mailbox goes through the per-mailbox barrier, so a key not granted that mailbox gets 403 naming it too.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/WebhookIdPath"
           }
@@ -4920,6 +5215,9 @@
         "description": "Newest first. Rows older than 30 days are purged. Requires the `webhooks:read` scope; a key without it gets 403 naming it. The webhook's mailbox goes through the per-mailbox barrier, so a key not granted that mailbox gets 403 naming it too.",
         "parameters": [
           {
+            "$ref": "#/components/parameters/AgentName"
+          },
+          {
             "$ref": "#/components/parameters/WebhookIdPath"
           },
           {
@@ -4981,6 +5279,9 @@
         "summary": "Send an existing delivery again",
         "description": "Adds ONE attempt to the existing row rather than creating a second one — otherwise the once-per-mail guarantee could be walked around with this call. The scheduler makes the call, as it does the first. Requires the `webhooks:write` scope; a key without it gets 403 naming it. The webhook's mailbox goes through the per-mailbox barrier, so a key not granted that mailbox gets 403 naming it too.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/DeliveryIdPath"
           }
@@ -5082,7 +5383,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "post": {
         "tags": [
@@ -5138,7 +5444,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/tags/questions/{id}": {
@@ -5207,7 +5518,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "delete": {
         "tags": [
@@ -5258,7 +5574,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/tags/questions/reset": {
@@ -5303,7 +5624,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/tags/questions/{id}/test": {
@@ -5460,7 +5786,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/tags/rules": {
@@ -5505,7 +5836,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "post": {
         "tags": [
@@ -5558,7 +5894,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/tags/rules/{id}": {
@@ -5627,7 +5968,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "delete": {
         "tags": [
@@ -5678,7 +6024,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/tags/groups": {
@@ -5723,7 +6074,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "post": {
         "tags": [
@@ -5779,7 +6135,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/tags/groups/{id}": {
@@ -5848,7 +6209,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "delete": {
         "tags": [
@@ -5899,7 +6265,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/documents": {
@@ -5911,6 +6282,9 @@
         "summary": "List the documents of a GED mailbox",
         "description": "Newest first, paginated. `folder=<id>` narrows to the documents whose EFFECTIVE folder it is, `folder=unfiled` to the unfiled ones; `q` searches the OCR text (French tsvector, web syntax). Requires the `documents:read` scope.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/AccountQueryRequired"
           },
@@ -6085,7 +6459,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/documents/{id}/pdf": {
@@ -6102,6 +6481,9 @@
         "summary": "Download the PDF of a document",
         "description": "Re-read from the mailbox (read-only) on demand — never stored server-side. `download=true` serves it as an attachment. Requires the `documents:read` scope.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "name": "download",
             "in": "query",
@@ -6168,6 +6550,9 @@
         "summary": "Render one page as PNG",
         "description": "Rendered on demand by `pdftoppm` from the PDF re-read in the mailbox; `dpi` (default 110, max 200) serves both thumbnails and zooms. Requires the `documents:read` scope.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "name": "dpi",
             "in": "query",
@@ -6311,7 +6696,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/documents/folders": {
@@ -6323,6 +6713,9 @@
         "summary": "List the virtual folders of a mailbox",
         "description": "Flat: `parentId` says where each folder sits. Each carries the count of documents whose effective folder it is and of its patterns. Requires the `documents:read` scope.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/AccountQueryRequired"
           }
@@ -6454,7 +6847,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/documents/folders/{id}": {
@@ -6520,7 +6918,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       },
       "delete": {
         "tags": [
@@ -6571,7 +6974,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/documents/folders/{id}/merge": {
@@ -6680,7 +7088,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/documents/patterns": {
@@ -6692,6 +7105,9 @@
         "summary": "List the learned patterns",
         "description": "Of a mailbox, or of one folder (`folder=`). `iban4` values are reduced IBANs; the full IBAN is never stored. Requires the `documents:read` scope.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/AccountQueryRequired"
           },
@@ -6819,11 +7235,18 @@
             "$ref": "#/components/responses/NotFound"
           },
           "422": {
-            "description": "The value is not a valid identifier of that genre; the body names `genre` and `valeur`. Or, for a key, a badly named mailbox — the `MailboxDesignationError` envelope, see the `MailboxDesignation` response.",
+            "description": "The value is not a valid identifier of that genre; the body names `genre` and `valeur`. Or, for a key, a badly named mailbox — the `MailboxDesignationError` envelope, see the `MailboxDesignation` response. Or, for a key, a missing or malformed `X-Agent-Name` — the `AgentHeaderError` envelope.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AgentHeaderError"
+                    }
+                  ]
                 }
               }
             }
@@ -6837,7 +7260,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/documents/patterns/{id}": {
@@ -6895,7 +7323,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     },
     "/api/documents/own": {
@@ -6907,6 +7340,9 @@
         "summary": "Read the mailbox's own identifiers",
         "description": "The recipient's SIRET / VAT / reduced IBAN, never learned nor searched as a pattern. Requires the `documents:read` scope.",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          },
           {
             "$ref": "#/components/parameters/AccountQueryRequired"
           }
@@ -7033,11 +7469,18 @@
             "$ref": "#/components/responses/Conflict"
           },
           "422": {
-            "description": "A value is not a valid identifier of its genre. Or, for a key, a badly named mailbox — the `MailboxDesignationError` envelope, see the `MailboxDesignation` response.",
+            "description": "A value is not a valid identifier of its genre. Or, for a key, a badly named mailbox — the `MailboxDesignationError` envelope, see the `MailboxDesignation` response. Or, for a key, a missing or malformed `X-Agent-Name` — the `AgentHeaderError` envelope.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AgentHeaderError"
+                    }
+                  ]
                 }
               }
             }
@@ -7051,7 +7494,12 @@
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentName"
+          }
+        ]
       }
     }
   },
@@ -7064,6 +7512,19 @@
       }
     },
     "parameters": {
+      "AgentName": {
+        "name": "X-Agent-Name",
+        "in": "header",
+        "required": true,
+        "description": "Which agent is calling. Several agents may share one key, and the request journal would otherwise say which key spoke, never which agent. A stable name, 1 to 100 printable ASCII characters, no leading or trailing space; never trimmed, never defaulted. Missing → 422 `agent_header_missing`; wrong format → 422 `agent_header_invalid`, the received value quoted back. Checked right after the key is recognised, before IP, scope and mailbox. The name is kept on the key's journal row and shown in Settings → API keys → Activity. Rule: `/api/docs`, section “Agent identification”.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[\\x21-\\x7E](?:[\\x20-\\x7E]*[\\x21-\\x7E])?$"
+        },
+        "example": "invoice-bot"
+      },
       "MessageIdPath": {
         "name": "id",
         "in": "path",
@@ -7415,17 +7876,24 @@
         }
       },
       "MailboxDesignation": {
-        "description": "Bearer calls only: the request names its mailbox under the wrong URL parameter, names two different mailboxes, or names none while the key has no mailbox to fall back to. Nothing was read or written.",
+        "description": "Bearer calls only. Either the request does not name its agent (`AgentHeaderError`: `X-Agent-Name` missing or malformed, checked first), or it names its mailbox under the wrong URL parameter, names two different mailboxes, or names none while the key has no mailbox to fall back to (`MailboxDesignationError`). Nothing was read or written.",
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/MailboxDesignationError"
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/MailboxDesignationError"
+                },
+                {
+                  "$ref": "#/components/schemas/AgentHeaderError"
+                }
+              ]
             }
           }
         }
       },
       "CallerRefused": {
-        "description": "An input the caller can correct, refused before any database or mail-server access (`imap_folder_not_found` is the one exception: a folder the caller named, found missing on the server). Either the route's own refusal (`CallerError`) or, for a key, the gate's mailbox-designation refusal (`MailboxDesignationError`) — `unknown_account_param` (`?accountId=`) and `invalid_id` (a mailbox that is not a UUID) are raised with those same codes by the gate for a key and by the route for a session.",
+        "description": "An input the caller can correct, refused before any database or mail-server access (`imap_folder_not_found` is the one exception: a folder the caller named, found missing on the server). Either the route's own refusal (`CallerError`) or, for a key, the gate's mailbox-designation refusal (`MailboxDesignationError`) — `unknown_account_param` (`?accountId=`) and `invalid_id` (a mailbox that is not a UUID) are raised with those same codes by the gate for a key and by the route for a session, or the gate's agent refusal (`AgentHeaderError`: `X-Agent-Name` missing or malformed, checked before anything else).",
         "content": {
           "application/json": {
             "schema": {
@@ -7435,6 +7903,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/MailboxDesignationError"
+                },
+                {
+                  "$ref": "#/components/schemas/AgentHeaderError"
                 }
               ]
             }
@@ -9966,6 +10437,37 @@
             "type": "string",
             "format": "uri",
             "description": "The `#mailbox-access` anchor of the served reference."
+          }
+        }
+      },
+      "AgentHeaderError": {
+        "type": "object",
+        "required": [
+          "error",
+          "code",
+          "field",
+          "docs"
+        ],
+        "description": "The refusal of a Bearer request that does not name its agent. Raised by the gate before any other check, on every operation of this contract. Actionable on its own: the error names the header, the value received and the accepted format.",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "agent_header_missing",
+              "agent_header_invalid"
+            ]
+          },
+          "field": {
+            "type": "string",
+            "const": "X-Agent-Name"
+          },
+          "docs": {
+            "type": "string",
+            "format": "uri",
+            "description": "The “Agent identification” section of /api/docs, on the origin that was called."
           }
         }
       }
