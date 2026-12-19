@@ -22,6 +22,17 @@ import { SettingsPage, SettingsHeader, Toggle } from '@/components/settings/prim
 
 const fetcher = (url: string) => fetch(url).then(r => r.json())
 
+/**
+ * Owned and received cards share one grid: one column while two cards of the minimum
+ * width do not fit the available width (narrow screen, reduced settings window), two as
+ * soon as they do, never three: a third 20rem track needs 980px of grid, more than the
+ * settings layout (900px) or the settings window (1000px, nav rail included) ever offers.
+ * No max-width on the grid itself: a definite max makes `auto-fill` count its tracks
+ * against it during min-content sizing, and the grid then overflows a narrow screen.
+ * Measured by scripts/check-accounts-grid.mjs.
+ */
+const CARD_GRID = 'grid gap-2.5 grid-cols-[repeat(auto-fill,minmax(20rem,1fr))]'
+
 interface EditFormState {
   name: string
   email: string
@@ -243,7 +254,7 @@ export function AccountsClient({ initialError, initialSuccess }: Props) {
   // ── MODE : LISTE ─────────────────────────────────────────────────────────
   if (mode === 'list') {
     return (
-      <SettingsPage width="2xl">
+      <SettingsPage width="3xl">
         <SettingsHeader
           icon={<Mail className="h-4 w-4" />}
           title={t('title')}
@@ -279,7 +290,7 @@ export function AccountsClient({ initialError, initialSuccess }: Props) {
           </div>
         )}
 
-        <div className="space-y-2.5">
+        <div className={CARD_GRID}>
           {accounts?.map(account => (
             <div key={account.id}>
               <div className="rounded-xl border border-border bg-card shadow-sm">
@@ -361,7 +372,7 @@ export function AccountsClient({ initialError, initialSuccess }: Props) {
         {receivedShares.length > 0 && (
           <section className="mt-8">
             <h2 className="mb-3 text-sm font-medium text-foreground">{tShared('title')}</h2>
-            <div className="space-y-2.5">
+            <div className={CARD_GRID}>
               {receivedShares.map(account => (
                 <div
                   key={account.id}
