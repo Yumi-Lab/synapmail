@@ -234,10 +234,10 @@ try {
   // Authorization header the product sends to a fake engine — nothing of ours answers it.
   const scriptsDir = new URL('./', import.meta.url)
   const senders = readdirSync(scriptsDir).filter(f => f.endsWith('.mjs') && f !== 'check-api-agent-header.mjs')
-    .filter(f => /authorization['"]?\s*[:=]\s*`Bearer \$\{/.test(readFileSync(new URL(f, scriptsDir), 'utf8')))
+    .filter(f => /authorization['"]?\s*[:=]\s*(`Bearer \$\{|['"]Bearer ['"]\s*\+)/i.test(readFileSync(new URL(f, scriptsDir), 'utf8')))
   const silent = senders.filter(f => {
     const src = readFileSync(new URL(f, scriptsDir), 'utf8')
-    return !src.includes('AGENT_HEADER') || /['"]X-Agent-Name['"]/.test(src)
+    return !src.includes('AGENT_HEADER') || /['"]X-Agent-Name['"]/i.test(src)
   })
   check(`G1 the ${senders.length} benches that send a key read AGENT_HEADER and never retype it`,
     senders.length > 0 && silent.length === 0, silent.join(', '))
