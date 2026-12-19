@@ -7,10 +7,10 @@ import { getAccessibleAccount, type AccountPermission } from '@/lib/accountAcces
 import { accountIdFromRequest, keyReachesAccount, refuseAccountInput, type AccountInputRefusal } from '@/lib/apiKeyAccounts'
 import { clientIp, noteAccount, noteDenial, openLog } from '@/lib/apiLog'
 import { ipAllowed, type IpRule } from '@/lib/apiKeyIpRules'
-import { appOrigin } from '@/lib/appOrigin'
+import { refuse } from '@/lib/apiInput'
 import {
   AGENT_HEADER, AGENT_HEADER_MISSING, AGENT_NAME_EXAMPLE, AGENT_NAME_MAX_LEN, type AgentHeaderProblem,
-  agentDocsUrl, agentHeaderProblem,
+  agentHeaderProblem,
 } from '@/lib/apiDocs'
 
 export interface AuthContext {
@@ -186,17 +186,9 @@ export async function authorize(req: Request): Promise<{ ctx: AuthContext } | { 
     const { code, value } = result.denied
     const format = `1 to ${AGENT_NAME_MAX_LEN} printable ASCII characters, no leading or trailing space`
     return {
-      denied: NextResponse.json(
-        {
-          error: code === AGENT_HEADER_MISSING
-            ? `Missing ${AGENT_HEADER} header: every request made with an API key must name the agent making it (${format}), e.g. \`${AGENT_HEADER}: ${AGENT_NAME_EXAMPLE}\``
-            : `Invalid ${AGENT_HEADER} header ${JSON.stringify(value)}: expected ${format}, e.g. \`${AGENT_HEADER}: ${AGENT_NAME_EXAMPLE}\``,
-          code,
-          field: AGENT_HEADER,
-          docs: agentDocsUrl(appOrigin(req)),
-        },
-        { status: 422 }
-      ),
+      denied: refuse(req, 'agent', code, AGENT_HEADER, code === AGENT_HEADER_MISSING
+        ? `Missing ${AGENT_HEADER} header: every request made with an API key must name the agent making it (${format}), e.g. \`${AGENT_HEADER}: ${AGENT_NAME_EXAMPLE}\``
+        : `Invalid ${AGENT_HEADER} header ${JSON.stringify(value)}: expected ${format}, e.g. \`${AGENT_HEADER}: ${AGENT_NAME_EXAMPLE}\``),
     }
   }
   if (result.denied.reason === 'ip') {

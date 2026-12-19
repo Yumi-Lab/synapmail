@@ -46,6 +46,7 @@ import crypto from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import http from 'node:http'
 import pg from 'pg'
+import { AGENT_HEADER } from '../lib/apiDocs.ts'
 
 for (const file of ['../.env', '../.env.local']) {
   const path = new URL(file, import.meta.url)
@@ -309,7 +310,7 @@ try {
       return raw
     }
     const call = async (path, { method = 'GET', key, body } = {}) => {
-      const headers = { authorization: `Bearer ${key}` }
+      const headers = { authorization: `Bearer ${key}`, [AGENT_HEADER]: 'check-tagging-questions' }
       if (body) headers['content-type'] = 'application/json'
       const res = await fetch(`${BASE}${path}`, { method, headers, body: body && JSON.stringify(body) })
       const text = await res.text()

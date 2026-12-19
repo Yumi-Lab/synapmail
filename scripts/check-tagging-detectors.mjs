@@ -45,6 +45,7 @@ import './alias-resolver.mjs'
 import crypto from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import pg from 'pg'
+import { AGENT_HEADER } from '../lib/apiDocs.ts'
 
 for (const file of ['../.env', '../.env.local']) {
   const path = new URL(file, import.meta.url)
@@ -261,7 +262,7 @@ try {
     created.keys.push(row.rows[0].id)
     await pool.query('INSERT INTO api_key_accounts (api_key_id, account_id) VALUES ($1, $2)', [row.rows[0].id, A1])
     const call = async (path, { method = 'GET', body } = {}) => {
-      const res = await fetch(`${BASE}${path}`, { method, headers: { authorization: `Bearer ${raw}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) })
+      const res = await fetch(`${BASE}${path}`, { method, headers: { authorization: `Bearer ${raw}`, [AGENT_HEADER]: 'check-tagging-detectors', 'content-type': 'application/json' }, body: body && JSON.stringify(body) })
       const text = await res.text()
       let parsed = null
       try { parsed = JSON.parse(text) } catch { /* rapporté via text */ }

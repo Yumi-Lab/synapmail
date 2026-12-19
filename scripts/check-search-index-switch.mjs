@@ -37,6 +37,7 @@ import crypto from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import bcrypt from 'bcryptjs'
 import pg from 'pg'
+import { AGENT_HEADER } from '../lib/apiDocs.ts'
 
 // After `alias-resolver`, never before: a STATIC import resolves before the hook is set.
 const { ALL_SCOPES } = await import('../lib/apiScopes.ts')
@@ -71,6 +72,7 @@ const check = (label, ok, detail = '') => {
 const call = async (path, { method = 'GET', key, cookie, body, raw } = {}) => {
   const headers = {}
   if (key) headers.authorization = `Bearer ${key}`
+  if (key) headers[AGENT_HEADER] = 'check-search-index-switch'
   if (cookie) headers.cookie = cookie
   if (body !== undefined || raw !== undefined) headers['content-type'] = 'application/json'
   const res = await fetch(`${BASE}${path}`, {

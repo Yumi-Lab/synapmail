@@ -19,6 +19,7 @@
 import './alias-resolver.mjs'
 import { existsSync, readFileSync } from 'node:fs'
 import crypto from 'node:crypto'
+import { AGENT_HEADER } from '../lib/apiDocs.ts'
 
 const env = Object.fromEntries(readFileSync('.env', 'utf8').split('\n')
   .filter(l => l.includes('=') && !l.trim().startsWith('#'))
@@ -127,7 +128,7 @@ try {
   for (const [i, msg] of messages.entries()) {
     const res = await fetch(`${BASE}${tagsPath(msg.messageId)}`, {
       method: 'PUT',
-      headers: { authorization: `Bearer ${engineKey}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${engineKey}`, [AGENT_HEADER]: 'check-tagging-mail-tags', 'content-type': 'application/json' },
       body: JSON.stringify({
         accountId, source: 'jev', model: 'bench-1.0', tags: SEEDS[i],
         folder: msg.folder, uid: Number(msg.uid), fromName: msg.from?.name,

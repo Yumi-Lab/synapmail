@@ -45,6 +45,7 @@ import pg from 'pg'
 import { ALL_SCOPES } from '../lib/apiScopes.ts'
 import { detectSpecials } from '../lib/specialFolders.ts'
 import { decrypt } from '../lib/encrypt.ts'
+import { AGENT_HEADER } from '../lib/apiDocs.ts'
 
 for (const file of ['../.env', '../.env.local']) {
   const path = new URL(file, import.meta.url)
@@ -83,7 +84,7 @@ const ATTACHMENT = Buffer.from(`piece jointe du banc ${crypto.randomUUID()}\n`.r
 const sha256 = buf => crypto.createHash('sha256').update(buf).digest('hex')
 
 const call = async (method, path, { key, body } = {}) => {
-  const headers = { authorization: `Bearer ${key}` }
+  const headers = { authorization: `Bearer ${key}`, [AGENT_HEADER]: 'check-api-draft' }
   if (body) headers['content-type'] = 'application/json'
   const res = await fetch(`${BASE}${path}`, {
     method, headers, redirect: 'manual',

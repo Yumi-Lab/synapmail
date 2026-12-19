@@ -58,8 +58,8 @@ export function agentHeaderProblem(value: string | null): AgentHeaderProblem | n
 /** GitHub-style anchor of a markdown heading, as the served document is read. */
 const anchorOf = (heading: string) => heading.toLowerCase().replace(/[^a-z0-9 -]/g, '').trim().replace(/ /g, '-')
 
-/** Where a refused caller is sent to read the rule — on the origin it called. */
-export const agentDocsUrl = (origin: string) => `${origin}${API_DOC_PATH}#${anchorOf(AGENT_DOC_HEADING)}`
+/** The anchor of that section, as `DOC_ANCHORS.agent` in `lib/apiInput.ts` — the refusal is built there, with the others. */
+export const AGENT_DOC_ANCHOR = `#${anchorOf(AGENT_DOC_HEADING)}`
 
 /** Markdown, spelled the way a reader that cares about encoding needs it. */
 export const MARKDOWN_CONTENT_TYPE = 'text/markdown; charset=utf-8'

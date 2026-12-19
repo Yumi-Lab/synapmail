@@ -14,7 +14,7 @@
  * routes already use — and happens BEFORE any database or mail-server access.
  */
 import { NextResponse } from 'next/server'
-import { API_DOC_PATH } from './apiDocs'
+import { AGENT_DOC_ANCHOR, API_DOC_PATH, type AgentHeaderProblem } from './apiDocs'
 import { appOrigin } from './appOrigin'
 import { ACCOUNT_PARAM_KEYS, MAILBOX_ACCESS_ANCHOR, URL_ACCOUNT_PARAM, invalidAccountId, quote, refuseAccountInput, unknownAccountParam } from './apiKeyAccounts'
 import { isUuid } from './ged/documents'
@@ -26,7 +26,7 @@ export const UID_RE = /^[1-9]\d{0,9}$/
 export const ACCOUNT_PARAM = URL_ACCOUNT_PARAM
 export const FOLDER_PARAM = 'folder'
 
-export type RefusalCode = 'invalid_uid' | 'invalid_param' | 'unknown_param' | 'imap_folder_not_found'
+export type RefusalCode = 'invalid_uid' | 'invalid_param' | 'unknown_param' | 'imap_folder_not_found' | AgentHeaderProblem
 
 /**
  * The query parameters each route reads — the whole list, so that an unknown one
@@ -57,6 +57,7 @@ export const DOC_ANCHORS = {
   folders: '#get-apifoldersaccountid--bearer-foldersread',
   errors: '#errors',
   mailboxAccess: MAILBOX_ACCESS_ANCHOR,
+  agent: AGENT_DOC_ANCHOR,
 } as const
 
 export type DocAnchor = keyof typeof DOC_ANCHORS

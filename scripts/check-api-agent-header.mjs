@@ -40,8 +40,8 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import pg from 'pg'
 import bcrypt from 'bcryptjs'
 import {
-  AGENT_HEADER, AGENT_NAME_EXAMPLE, AGENT_NAME_MAX_LEN, AGENT_DOC_HEADING, API_DOC_PATH,
-  agentHeaderProblem, agentDocsUrl,
+  AGENT_HEADER, AGENT_NAME_EXAMPLE, AGENT_NAME_MAX_LEN, AGENT_DOC_ANCHOR, AGENT_DOC_HEADING, API_DOC_PATH,
+  agentHeaderProblem,
 } from '../lib/apiDocs.ts'
 
 for (const file of ['../.env', '../.env.local']) {
@@ -83,6 +83,8 @@ const slug = title => title.toLowerCase().replace(/[^a-z0-9 -]/g, '').trim().rep
 const apiDoc = readFileSync(new URL('../docs/API.md', import.meta.url), 'utf8')
 const heading = apiDoc.split('\n').find(l => /^#{1,6}\s/.test(l) && l.replace(/^#+\s*/, '').trim() === AGENT_DOC_HEADING)
 check(`F1 docs/API.md has a heading "${AGENT_DOC_HEADING}"`, !!heading)
+// The link a refusal carries: the served document on the origin that was called, then the anchor.
+const agentDocsUrl = origin => `${origin}${API_DOC_PATH}${AGENT_DOC_ANCHOR}`
 const docsUrl = agentDocsUrl('https://example.test')
 check('F2 the docs link is built on the given origin and the served document path',
   docsUrl.startsWith(`https://example.test${API_DOC_PATH}#`), docsUrl)
@@ -226,11 +228,13 @@ try {
   check('E2 a browser session with an invalid header is not judged on it (200)', sessionAgent.status === 200, `HTTP ${sessionAgent.status}`)
 
   // ---- G. every bench that sends a key sends the header, from the constant ----
-  // Read from the source: a bench that spells `Bearer ${…}` without reading
-  // AGENT_HEADER would now fail on every call, or worse, retype the name.
+  // Read from the source: a bench that SETS `authorization: `Bearer ${…}`` without
+  // reading AGENT_HEADER would now fail on every call, or worse, retype the name.
+  // Setting the header, not merely spelling it: the tagging-engine bench compares the
+  // Authorization header the product sends to a fake engine — nothing of ours answers it.
   const scriptsDir = new URL('./', import.meta.url)
   const senders = readdirSync(scriptsDir).filter(f => f.endsWith('.mjs') && f !== 'check-api-agent-header.mjs')
-    .filter(f => /Bearer \$\{/.test(readFileSync(new URL(f, scriptsDir), 'utf8')))
+    .filter(f => /authorization['"]?\s*[:=]\s*`Bearer \$\{/.test(readFileSync(new URL(f, scriptsDir), 'utf8')))
   const silent = senders.filter(f => {
     const src = readFileSync(new URL(f, scriptsDir), 'utf8')
     return !src.includes('AGENT_HEADER') || /['"]X-Agent-Name['"]/.test(src)
