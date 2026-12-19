@@ -36,6 +36,7 @@ import './alias-resolver.mjs'
 import crypto from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import pg from 'pg'
+import { AGENT_HEADER } from '../lib/apiDocs.ts'
 
 const { ALL_SCOPES } = await import('../lib/apiScopes.ts')
 const { HUMAN_SOURCE } = await import('../lib/tagging/engine.ts')
@@ -64,6 +65,7 @@ const check = (label, ok, detail = '') => {
 const call = async (path, { method = 'GET', key, cookie, body } = {}) => {
   const headers = {}
   if (key) headers.authorization = `Bearer ${key}`
+  if (key) headers[AGENT_HEADER] = 'check-ged-api'
   if (cookie) headers.cookie = cookie
   if (body) headers['content-type'] = 'application/json'
   const res = await fetch(`${BASE}${path}`, { method, headers, body: body && JSON.stringify(body), redirect: 'manual' })

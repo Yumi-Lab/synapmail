@@ -46,6 +46,7 @@ import crypto from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import pg from 'pg'
 import { ALL_SCOPES } from '../lib/apiScopes.ts'
+import { AGENT_HEADER } from '../lib/apiDocs.ts'
 
 for (const file of ['../.env', '../.env.local']) {
   const path = new URL(file, import.meta.url)
@@ -85,6 +86,7 @@ const REQUIRED_SCOPE = 'messages:read'
 const fetchBytes = async (path, { key, cookie } = {}) => {
   const headers = {}
   if (key) headers.authorization = `Bearer ${key}`
+  if (key) headers[AGENT_HEADER] = 'check-api-attachment'
   if (cookie) headers.cookie = cookie
   const res = await fetch(`${BASE}${path}`, { headers, redirect: 'manual' })
   const bytes = Buffer.from(await res.arrayBuffer())
@@ -101,6 +103,7 @@ const fetchBytes = async (path, { key, cookie } = {}) => {
 const fetchJson = async (path, { key, cookie } = {}) => {
   const headers = {}
   if (key) headers.authorization = `Bearer ${key}`
+  if (key) headers[AGENT_HEADER] = 'check-api-attachment'
   if (cookie) headers.cookie = cookie
   const res = await fetch(`${BASE}${path}`, { headers, redirect: 'manual' })
   const text = await res.text()

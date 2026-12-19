@@ -43,6 +43,7 @@ import './alias-resolver.mjs'
 import crypto from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import pg from 'pg'
+import { AGENT_HEADER } from '../lib/apiDocs.ts'
 
 // Après `alias-resolver`, jamais avant : un import STATIQUE se résout avant que le crochet
 // de résolution ne soit posé, et la chaîne `engine.ts -> '../html'` (sans extension) échoue.
@@ -83,6 +84,7 @@ const check = (label, ok, detail = '') => {
 const call = async (path, { method = 'GET', key, cookie, body } = {}) => {
   const headers = {}
   if (key) headers.authorization = `Bearer ${key}`
+  if (key) headers[AGENT_HEADER] = 'check-tagging-api'
   if (cookie) headers.cookie = cookie
   if (body) headers['content-type'] = 'application/json'
   const res = await fetch(`${BASE}${path}`, { method, headers, body: body && JSON.stringify(body), redirect: 'manual' })

@@ -42,6 +42,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import bcrypt from 'bcryptjs'
 import pg from 'pg'
 import { startFakeImap } from './lib/fake-imap.mjs'
+import { AGENT_HEADER } from '../lib/apiDocs.ts'
 
 for (const file of ['../.env', '../.env.local']) {
   const path = new URL(file, import.meta.url)
@@ -79,6 +80,7 @@ const FOLDER = { A: 'BenchA', B: 'BenchB' }
 const call = async (path, { method = 'GET', key, cookie, body } = {}) => {
   const headers = {}
   if (key) headers.authorization = `Bearer ${key}`
+  if (key) headers[AGENT_HEADER] = 'check-api-key-account-scope'
   if (cookie) headers.cookie = cookie
   if (body !== undefined) headers['content-type'] = 'application/json'
   const res = await fetch(`${BASE}${path}`, { method, headers, redirect: 'manual', body: body !== undefined ? JSON.stringify(body) : undefined })
