@@ -18,6 +18,10 @@ import { registerHooks } from 'node:module'
 import { existsSync } from 'node:fs'
 
 const EXTENSIONS = ['.ts', '.tsx', '.mjs', '.js']
+// The bundler lets a `lib/` module call `require(...)` (`nodemailer/lib/mail-composer`); Node's
+// ESM loader defines no `require` in a `.ts` file loaded as a module. Same net as above: the bench
+// learns the bundler's tolerance, the module stays written the way it runs.
+const REQUIRE_SHIM = "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);"
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -27,5 +31,12 @@ registerHooks({
       }
     }
     return nextResolve(specifier, context)
+  },
+  load(url, context, nextLoad) {
+    const loaded = nextLoad(url, context)
+    if (loaded.format !== 'module-typescript' || !url.endsWith('.ts')) return loaded
+    const source = typeof loaded.source === 'string' ? loaded.source : Buffer.from(loaded.source).toString()
+    if (!/\brequire\(/.test(source) || source.includes('createRequire')) return loaded
+    return { ...loaded, source: `${REQUIRE_SHIM}\n${source}` }
   },
 })

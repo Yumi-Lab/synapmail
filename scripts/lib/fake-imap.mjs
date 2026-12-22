@@ -12,8 +12,8 @@
  *   OR, NOT, parentheses, CHARSET), UID SORT (REVERSE DATE / DATE, then the same keys — only
  *   when started with `sort: true`, which also announces `SORT` in CAPABILITY), UID FETCH (UID, FLAGS,
  *   INTERNALDATE, RFC822.SIZE, ENVELOPE, BODYSTRUCTURE, BODY.PEEK[HEADER.FIELDS (...)] — the raw header
- *   lines — and BODY[...] / RFC822, which answer the synthetic body so that a bench can PROVE the
- *   indexer never asks for them), UID STORE, EXPUNGE / UID
+ *   lines — and BODY[...] / RFC822, which answer the synthetic message (`BODY[]`: header block then
+ *   body; a part: the body) so that a bench can PROVE the indexer never asks for them), UID STORE, EXPUNGE / UID
  *   EXPUNGE, UID COPY / UID MOVE, CREATE / RENAME / DELETE, NOOP, CLOSE, LOGOUT. Literal arguments (`{n}`) are
  *   accepted: imapflow sends non-ASCII search terms that way.
  *
@@ -63,7 +63,7 @@ const envelope = m => [
  *  names (a message's `rawHeaders` override wins), the other fields from the message itself. */
 const addressHeader = list => list.map(a => (a.name ? `${headerWord(a.name)} <${a.address}>` : a.address)).join(', ')
 const RAW_HEADER = { FROM: m => addressHeader([m.from]), TO: m => addressHeader(m.to), CC: m => addressHeader(m.cc) }
-const OTHER_HEADER = { SUBJECT: m => m.subject ?? '', DATE: m => m.date.toUTCString(), 'MESSAGE-ID': m => m.messageId ?? '' }
+const OTHER_HEADER = { SUBJECT: m => m.subject ?? '', DATE: m => m.date.toUTCString(), 'MESSAGE-ID': m => m.messageId ?? '', 'IN-REPLY-TO': m => m.inReplyTo ?? '' }
 const rawHeaders = (m, fields) => fields.map(f => {
   const k = f.toUpperCase()
   const value = m.rawHeaders[k] ?? RAW_HEADER[k]?.(m) ?? OTHER_HEADER[k]?.(m) ?? m.headers[f.toLowerCase()]
@@ -244,9 +244,11 @@ export async function startFakeImap({ user = 'bench', pass = 'bench-not-a-real-s
       else if (name.startsWith('BODY[') || name.startsWith('BODY.PEEK[') || name === 'RFC822' || name === 'RFC822.TEXT' || name === 'RFC822.HEADER') {
         // The body IS served: a bench proves the indexer never asks, not that asking fails.
         // A header section (`BODY.PEEK[HEADER.FIELDS (list-unsubscribe x-priority)]`, what the
-        // message list asks for) gets the message's header lines instead, in the request's case.
+        // message list asks for) gets the message's header lines instead, in the request's case;
+        // the whole message (`BODY[]`, what the reading pane parses) is its header block then its body.
         const section = str(it).replace(/\.PEEK/i, '')
-        const content = /\[HEADER/i.test(section) ? headerBlock(m, section) : m.body
+        const content = /\[HEADER/i.test(section) ? headerBlock(m, section)
+          : section === 'BODY[]' || section === 'RFC822' ? headerBlock(m, '') + m.body : m.body
         parts.push(`${section} {${Buffer.byteLength(content)}}\r\n${content}`)
       }
     }
