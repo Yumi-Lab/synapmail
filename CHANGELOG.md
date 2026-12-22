@@ -8,6 +8,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased] — fork Yumi-Lab — 2026-12-18
 
 ### Changed
+- **Réglages → Comptes : les cartes des boîtes en deux colonnes** (`app/(app)/settings/accounts/AccountsClient.tsx`) :
+  la liste des boîtes possédées et la section « Boîtes partagées avec moi » passent d'une colonne unique à une grille
+  pilotée par la place réelle (`auto-fill`, cartes de 20rem au moins) : une colonne sur un écran étroit ou dans une
+  fenêtre des réglages réduite, deux dès que deux cartes tiennent, jamais trois (la mise en page des réglages, 900px,
+  et la fenêtre, 1000px, n'offrent jamais la place d'une troisième piste). Le mode liste de la page prend la largeur
+  `3xl` déjà utilisée par Contacts et Webhooks ; le formulaire d'édition ne change pas. Le panneau de partage déplié
+  reste sous sa carte, dans sa colonne. Banc : `scripts/check-accounts-grid.mjs` (Chrome : 1440 / 1920 / 390 px, page
+  pleine et fenêtre ouverte depuis le courrier, panneau déplié sans chevauchement, thèmes clair et sombre, captures ;
+  `--break=one-column`).
 - **Changement de contrat — toute requête avec une clé API doit porter l'en-tête `X-Agent-Name`** (`lib/apiDocs.ts`,
   `lib/apiAuth.ts`, `lib/apiInput.ts`, `lib/apiLog.ts`, `lib/db.ts`) : plusieurs agents partagent parfois la même clé, et
   le journal des appels (Réglages → Clés API → Activité) disait quelle clé avait parlé, jamais quel agent. L'en-tête nomme
