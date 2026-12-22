@@ -34,6 +34,9 @@
  *   node scripts/check-api-docs.mjs --break=agent     (an operation without the X-Agent-Name parameter)
  *   node scripts/check-api-docs.mjs --break=agent422  (a 422 that cannot carry the agent refusal)
  *   node scripts/check-api-docs.mjs --break=agentllms (llms.txt silent on the agent header)
+ *   node scripts/check-api-docs.mjs --break=threadllms (llms.txt silent on inReplyTo / references)
+ *   node scripts/check-api-docs.mjs --break=threadanchor (the thread link lands on no heading)
+ *   node scripts/check-api-docs.mjs --break=threadschema (the Message schema without the two fields)
  * The `--break` forms damage a COPY of one input and EXPECT the run to fail: a
  * battery that cannot fail proves nothing.
  */
@@ -42,7 +45,7 @@ import { registerHooks } from 'node:module'
 import { join, relative, sep } from 'node:path'
 import {
   AGENT_DOC_HEADING, AGENT_HEADER, AGENT_HEADER_INVALID, AGENT_HEADER_MISSING, AGENT_NAME_MAX_LEN, AGENT_NAME_PATTERN,
-  API_DOC_PATH, LLMS_TXT_PATH, OPENAPI_FILE, OPENAPI_PATH, withServedOrigin,
+  API_DOC_PATH, LLMS_TXT_PATH, OPENAPI_FILE, OPENAPI_PATH, THREAD_DOC_ANCHOR, THREAD_DOC_HEADING, withServedOrigin,
 } from '../lib/apiDocs.ts'
 import { isPublicPath, PUBLIC_PATHS } from '../lib/publicPaths.ts'
 import { ROUTE_SCOPES } from '../lib/apiScopes.ts'
@@ -263,6 +266,9 @@ if (BREAK === 'missing') {
   // Announce a session-only route as Bearer-eligible, in a COPY of the document.
   const victim = Object.entries(readDoc(docText)).find(([key]) => code[key]?.mode === 'session')[1].line
   docText = docText.replace(victim, victim.replace('— session only', '🔑 Bearer'))
+} else if (BREAK === 'threadanchor') {
+  // Rename the heading the thread link lands on, in a COPY of the document.
+  docText = docText.replace(new RegExp(`^(#{2,4}\\s+)${THREAD_DOC_HEADING}\\s*$`, 'm'), '$1Threads, renamed')
 }
 
 const doc = readDoc(docText)
@@ -435,6 +441,7 @@ check(
 
 let llms = (await import(new URL('../lib/apiDocs.ts', import.meta.url))).buildLlmsTxt('https://example.test')
 if (BREAK === 'agentllms') llms = llms.replaceAll(AGENT_HEADER, 'X-Agent')
+if (BREAK === 'threadllms') llms = llms.replaceAll('`inReplyTo`', '`inReplyToo`')
 check(llms.startsWith('# '), 'llms.txt opens with its title, as llmstxt.org asks')
 check(/\n> /.test(llms), 'llms.txt carries the summary as a blockquote')
 check(llms.includes(`https://example.test${API_DOC_PATH}`), 'llms.txt links the reference at the calling origin')
@@ -691,6 +698,31 @@ check(
     docText.includes(AGENT_HEADER_MISSING) &&
     docText.includes(AGENT_HEADER_INVALID),
   `the document has its “${AGENT_DOC_HEADING}” section and names both refusal codes`,
+)
+
+// ---- Replying in a thread: the two fields a reply copies, and where to read how ----
+// A bot that reads a message gets `inReplyTo` / `references` and must find, from
+// llms.txt, the section that says how its reply reuses them. The link is built from the
+// heading (ONE source, lib/apiDocs.ts), so a renamed heading must fail here, not in a bot.
+const THREAD_FIELDS = ['inReplyTo', 'references']
+check(
+  THREAD_FIELDS.every(field => llms.includes(`\`${field}\``)) && llms.includes(`https://example.test${API_DOC_PATH}${THREAD_DOC_ANCHOR}`),
+  `llms.txt names ${THREAD_FIELDS.join(' and ')} and links the “${THREAD_DOC_HEADING}” section`,
+)
+check(
+  [...docText.matchAll(/^#{2,4}\s+(.+)$/gm)].some(m => `#${slugOf(m[1])}` === THREAD_DOC_ANCHOR),
+  `the anchor ${THREAD_DOC_ANCHOR} that link lands on is a heading of the document`,
+)
+const messageSchema = BREAK === 'threadschema'
+  ? { properties: Object.fromEntries(Object.entries(contract.components.schemas.Message.properties).filter(([k]) => !THREAD_FIELDS.includes(k))) }
+  : contract.components.schemas.Message
+check(
+  THREAD_FIELDS.every(field => {
+    const type = messageSchema.properties?.[field]?.type
+    return Array.isArray(type) && type.includes('string') && type.includes('null')
+  }),
+  'the contract\'s Message schema carries both fields, each a string or null',
+  THREAD_FIELDS.map(field => `${field}: ${JSON.stringify(messageSchema.properties?.[field]?.type)}`).join(', '),
 )
 
 // The contract is SERVED, and reachable before a key exists.
